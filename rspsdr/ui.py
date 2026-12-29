@@ -1667,13 +1667,12 @@ OPEN_RETRY_TOTAL = 300.0    # stop asking after this long without the device
 
 
 class NeedleMeter(QWidget):
-    """The analogue S-meter in the top-right corner: a red needle on amber.
+    """The analogue S-meter in the main card: a red needle on amber.
 
     It shares the scale, the ballistics and the calibration of the bar above
     the plots -- the same ``smeter.Ballistics`` and the same input -- so the
-    two instruments never disagree.  The bar is the glance across the deck;
-    this one is the familiar moving-coil face the SDRME layout puts in the
-    corner.
+    two instruments never disagree.  The bar is the glance across the card;
+    this one is the familiar moving-coil face beside the squelch setting.
     """
 
     def __init__(self, ref_dbfs: float | None = None, face: str = "amber",
@@ -2199,8 +2198,8 @@ class MainWindow(QMainWindow):
         main_lay.setSpacing(3)
         main_lay.addWidget(self._build_deck())
         # The bar meter is still the strip immediately above the picture; the
-        # needle meter in the header corner is a second view of the same
-        # reading, not a replacement for it.
+        # needle meter in the card is a second view of the same reading, not a
+        # replacement for it.
         main_lay.addWidget(self._build_meter_row())
 
         self.spectrum = SpectrumPlot()
@@ -2303,7 +2302,7 @@ class MainWindow(QMainWindow):
         return widget
 
     def _build_header(self) -> QWidget:
-        """The mark and name, the settings fold button and the needle meter."""
+        """The mark, the name and the settings fold button."""
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(4, 1, 4, 1)
@@ -2324,15 +2323,6 @@ class MainWindow(QMainWindow):
 
         h.addWidget(self.settings_pane.btn_fold, 0,
                     Qt.AlignmentFlag.AlignVCenter)
-
-        box = QFrame()
-        box.setObjectName("needlebox")
-        bv = QVBoxLayout(box)
-        bv.setContentsMargins(0, 0, 0, 0)
-        bv.setSpacing(0)
-        self.needle = NeedleMeter(face="amber")
-        bv.addWidget(self.needle)
-        h.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.logo = mark
         self.lbl_app = name
@@ -2807,6 +2797,18 @@ class MainWindow(QMainWindow):
         self.spn_sq.setValue(max(-140.0, float(self.settings.squelch_db)))
         self.spn_sq.setToolTip("Mute audio below this signal level (-140 = off)")
         lay.addWidget(self._pair("Squelch", self.spn_sq))
+
+        # The needle meter lives in the main card, beside the squelch setting,
+        # rather than up in the header: it is part of the receiver's controls,
+        # not the window's title.
+        box = QFrame()
+        box.setObjectName("needlebox")
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(0)
+        self.needle = NeedleMeter(face="amber")
+        bv.addWidget(self.needle)
+        lay.addWidget(box)
 
         return w
 

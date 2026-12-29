@@ -180,12 +180,12 @@ settings — the sample rate, the Centre box and the FFT — rather than among t
 controls the hand is on while listening.
 
 **The signal meters** — a bar across the row just above the picture and an
-analogue needle in the top-right corner. Both show the same number with the same
-scale, ballistics and calibration, so they never disagree. The bar runs the
-whole width of its row, with the scale printed across it — S1 to S9 and then
-+20/+40/+60 dB — and the exact reading in figures at its right-hand end. The
-needle sits on an amber dial in the SDRME layout, with the same marks wrapped
-around an arc. Both are painted from one table of marks, the printed-dial
+analogue needle in the main card beside the squelch setting. Both show the same
+number with the same scale, ballistics and calibration, so they never disagree.
+The bar runs the whole width of its row, with the scale printed across it — S1
+to S9 and then +20/+40/+60 dB — and the exact reading in figures at its
+right-hand end. The needle sits on an amber dial in the SDRME layout, with the
+same marks wrapped around an arc. Both are painted from one table of marks, the printed-dial
 convention: evenly spaced *by mark* rather than linear in dB, S1 to S9 in the
 first three fifths of the scale and the 10 dB steps above them in the rest, so
 the top of the scale is compressed the way a printed dial is. The bar wears the

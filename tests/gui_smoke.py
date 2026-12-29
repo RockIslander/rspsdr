@@ -1815,11 +1815,15 @@ def main() -> int:
         # freezes its pixel-to-frequency map at the press, and a pending repaint
         # from the previous tuning would otherwise change the window between
         # the press and the move.
-        deadline = time.monotonic() + 1.0
+        want_center = win.radio.settings.center_freq
+        half = float(win.settings.sample_rate) / (2.0 * max(1, win._zoom))
+        deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             QApplication.processEvents()
             if win._latest is not None:
                 win._render()
+            mid = (win.waterfall._lo_freq + win.waterfall._hi_freq) / 2.0
+            if abs(mid - want_center) < half * 0.25:
                 break
             time.sleep(0.02)
         wf_tunes = []
