@@ -1512,19 +1512,25 @@ class SignalMeter(QWidget):
     up.  A bar is read by its length, so more width is more meter, and the
     height it costs is one small strip whether the window is wide or narrow.
 
+    The default face in the window is amber, and it takes the active scheme's
+    colours (the frequency panel's gradient and ink, the scheme's marker for
+    the fill); dark and cream keep their fixed glass.
+
     Everything it draws is also available as numbers -- :meth:`tip`,
     :meth:`peak_tip`, :meth:`reading_text` -- because a meter that is only ever
     checked by looking at it has not been checked.
     """
 
     def __init__(self, ref_dbfs: float | None = None, face: str = "dark",
-                 peak: bool = True, parent: QWidget | None = None):
+                 peak: bool = True, parent: QWidget | None = None,
+                 theme: dict | None = None):
         super().__init__(parent)
         self.bar = smeter.Bar()
         self.ball = smeter.Ballistics()
         self.ref_dbfs = float(smeter.DEFAULT_REF_DBFS if ref_dbfs is None
                               else ref_dbfs)
         self.face = face if face in smeter.FACES else "dark"
+        self.theme = dict(theme) if theme is not None else None
         self.peak_on = bool(peak)
         self.level_dbfs = -200.0        # the passband level, as last measured
         self.dbm = smeter.SCALE_LO_DBM  # what the bar is showing
@@ -1580,6 +1586,10 @@ class SignalMeter(QWidget):
         self.peak_on = bool(on)
         self.update()
 
+    def set_theme(self, pal: dict | None) -> None:
+        self.theme = dict(pal) if pal is not None else None
+        self.update()
+
     @staticmethod
     def _clamp(dbm: float) -> float:
         return max(smeter.SCALE_LO_DBM, min(float(dbm), smeter.SCALE_HI_DBM))
@@ -1587,7 +1597,10 @@ class SignalMeter(QWidget):
     # -- what is drawn, as numbers ------------------------------------
     @property
     def palette(self) -> dict:
-        return smeter.FACES[self.face]
+        base = smeter.FACES[self.face]
+        if self.face != "amber" or self.theme is None:
+            return base
+        return {**base, **theme.meter_face(self.theme)}
 
     def tip(self) -> float:
         """Where the bar's edge is, in the widget's own pixels."""
@@ -1649,7 +1662,7 @@ class SignalMeter(QWidget):
         two blits and a rectangle.
         """
         ratio = self.devicePixelRatioF()
-        key = (w, h, self.face, ratio)
+        key = (w, h, self.face, ratio, tuple(sorted(col.items())))
         if key == self._cache_key and self._bg_cache is not None:
             return
         pw = max(1, int(round(w * ratio)))
@@ -1667,8 +1680,8 @@ class SignalMeter(QWidget):
             glass = self._glass_path(w, h)
             sheen = QLinearGradient(0.0, 0.0, 0.0, h)
             sheen.setColorAt(0.0, QColor(col["face2"]))
-            sheen.setColorAt(0.5, QColor(col["face"]))
-            sheen.setColorAt(1.0, QColor(col["face"]))
+            sheen.setColorAt(0.55, QColor(col["face"]))
+            sheen.setColorAt(1.0, QColor(col["face_lo"]))
             q.fillPath(glass, QBrush(sheen))
             bezel = QPen(QColor(col["bezel"]))
             bezel.setWidthF(smeter.BAR_BEZEL_W)
@@ -1780,8 +1793,9 @@ class NeedleMeter(QWidget):
     the plots -- the same ``smeter.Ballistics`` and the same input -- so the
     two instruments never disagree.  The bar is the glance across the card;
     this one is the familiar moving-coil face in the card's top-right corner.
-    Its amber face takes the scheme's panel, text and accent colours so it
-    sits in the card; the two fixed faces (dark and cream) keep their own.
+    Its amber face takes the active scheme -- the same gradient and ink as the
+    frequency panel -- so under SDRME it is amber and under the others it is
+    that scheme's colour; the two fixed faces (dark and cream) keep their own.
     """
 
     def __init__(self, ref_dbfs: float | None = None, face: str = "amber",
@@ -1847,20 +1861,7 @@ class NeedleMeter(QWidget):
         base = smeter.FACES[self.face]
         if self.face != "amber" or self.theme is None:
             return base
-        t = self.theme
-        return {
-            **base,
-            "face": t["panel"],        # the card's own surface
-            "face2": t["panel"],
-            "bezel": t["border"],
-            "major": t["text"],
-            "minor": t["muted"],
-            "number": t["text"],
-            "peak": t["peak"],
-            "needle": t["accent"],
-            "needle_edge": t["window"],
-            "caption": t["muted"],
-        }
+        return {**base, **theme.meter_face(self.theme)}
 
     def needle(self) -> tuple[float, float, float, float]:
         """The needle as a line in the widget's own coordinates."""
@@ -1910,8 +1911,8 @@ class NeedleMeter(QWidget):
             glass = self._glass_path(w, h)
             sheen = QLinearGradient(0.0, 0.0, 0.0, h)
             sheen.setColorAt(0.0, QColor(col["face2"]))
-            sheen.setColorAt(0.5, QColor(col["face"]))
-            sheen.setColorAt(1.0, QColor(col["face"]))
+            sheen.setColorAt(0.55, QColor(col["face"]))
+            sheen.setColorAt(1.0, QColor(col["face_lo"]))
             q.fillPath(glass, QBrush(sheen))
             bezel = QPen(QColor(col["bezel"]))
             bezel.setWidthF(1.4)
@@ -2510,7 +2511,7 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(2, 1, 2, 1)
         h.setSpacing(6)
 
-        self.meter = SignalMeter(face="amber")
+        self.meter = SignalMeter(face="amber", theme=self.theme)
         h.addWidget(self.meter, 1)      # the bar takes the width it can get
 
         self.lbl_smeter = QLabel("")            # the same reading as text
@@ -2823,8 +2824,9 @@ class MainWindow(QMainWindow):
         self.cmb_sface.setToolTip(
             "Meter colouring: the amber face of the SDRME-style meter, the "
             "dark face of the later radios, or the cream one of the older "
-            "analogue sets.  On the corner needle, the amber face takes the "
-            "window's colour scheme; dark and cream keep their own glass.")
+            "analogue sets.  On both meters, the amber face takes the "
+            "window's colour scheme -- the colour of the frequency panel -- "
+            "while dark and cream keep their own glass.")
         self.cmb_sface.setMaximumWidth(105)
         lay.addWidget(self._pair("Face", self.cmb_sface))
 
@@ -3452,6 +3454,8 @@ class MainWindow(QMainWindow):
         for label, key in self._tinted:
             label.setStyleSheet(f"color:{p[key]}")
         self.ft8_panel.setStyleSheet(self._panel_style("ft8panel"))
+        if hasattr(self, "meter"):
+            self.meter.set_theme(p)
         if hasattr(self, "needle"):
             self.needle.set_theme(p)
         self.btn_start.setStyleSheet(self._start_button_style(self._ui_running))

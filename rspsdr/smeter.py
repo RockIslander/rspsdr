@@ -317,16 +317,19 @@ class Ballistics:
 
 
 # --- the face ----------------------------------------------------------
-# Two faces, both drawn from this table.  The meters these are modelled on came
-# in both: a black face with white markings on the later radios and their
-# colour displays, and a cream face with black markings on the older analogue
-# ones.  Which one Icom used on a given model is not something the sources
-# settle, so the choice is offered rather than guessed at, and "dark" is the
-# default because the rest of this window is dark.
+# The faces this table draws.  The meters these are modelled on came in both a
+# black face with white markings on the later radios and their colour displays,
+# and a cream face with black markings on the older analogue ones.  Which one
+# Icom used on a given model is not something the sources settle, so the choice
+# is offered rather than guessed at.  The amber face is the SDRME-style backlit
+# scale, and in the window it is rebuilt from the active scheme (see
+# ``rspsdr.theme.meter_face``), so it is the colour of the frequency panel in
+# every theme; the dark and cream faces keep their own glass.
 FACES: dict[str, dict[str, str]] = {
     "dark": {
         "face": "#12161b",          # the glass the strip is set in
         "face2": "#1b222a",         # the sheen across it
+        "face_lo": "#12161b",       # the bottom of the glass gradient
         "bezel": "#3f88ad",
         "major": "#e8f1f7",
         "minor": "#8fa2b3",
@@ -340,6 +343,7 @@ FACES: dict[str, dict[str, str]] = {
     "cream": {
         "face": "#ded7c2",
         "face2": "#efe9d8",
+        "face_lo": "#ded7c2",
         "bezel": "#6b6656",
         "major": "#17191c",
         "minor": "#6a6a63",
@@ -351,11 +355,12 @@ FACES: dict[str, dict[str, str]] = {
         "caption": "#5a5f68",
     },
     # The warm amber face of the SDRME-style instrument: a backlit scale
-    # with a dark red needle.  It is the default face of the window's corner
-    # needle, and the bar can wear it too.
+    # with a dark red needle.  In the window it is replaced by the active
+    # scheme's own face; this table entry is what a meter with no theme gets.
     "amber": {
         "face": "#ef9f1c",
         "face2": "#ffc24e",
+        "face_lo": "#d08412",
         "bezel": "#3a2a12",
         "major": "#2a1a00",
         "minor": "#6a4a12",

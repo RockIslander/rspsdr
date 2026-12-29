@@ -256,6 +256,65 @@ def rgb(colour: str) -> tuple[int, int, int]:
     return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
 
 
+def shade(colour: str, factor: int) -> str:
+    """A colour lightened (factor > 0) or darkened (factor < 0)."""
+    r, g, b = rgb(colour)
+    if factor >= 0:
+        f = factor / 100.0
+        r, g, b = (int(v + (255 - v) * f) for v in (r, g, b))
+    else:
+        f = 1.0 + factor / 100.0
+        r, g, b = (int(v * f) for v in (r, g, b))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def blend(a: str, b: str, t: float) -> str:
+    """A colour ``t`` of the way from ``a`` to ``b`` (``0`` gives ``a``)."""
+    ra, ga, ba = rgb(a)
+    rb, gb, bb = rgb(b)
+    r, g, bl = (int(round(x + (y - x) * t))
+                for x, y in ((ra, rb), (ga, gb), (ba, bb)))
+    return f"#{r:02x}{g:02x}{bl:02x}"
+
+
+def lcd_colours(pal: dict[str, str | float]) -> tuple[str, str, str, str]:
+    """The bright panel: gradient top, middle, bottom, and its ink.
+
+    The frequency panel and the two signal meters share this, so the meter
+    face is the colour of the frequency panel in every scheme: amber under
+    SDRME, cyan under Night, and the rest of the table behind them.
+    """
+    c = {k: v for k, v in pal.items() if isinstance(v, str)}
+    hi = shade(c["accent"], 22)
+    lo = shade(c["accent"], -18)
+    ink = "#1c1204" if sum(rgb(c["accent"])) > 260 else c["bright"]
+    return hi, c["accent"], lo, ink
+
+
+def meter_face(pal: dict[str, str | float]) -> dict[str, str]:
+    """The palette of a signal meter under a scheme, same fields as
+    ``smeter.FACES``.  The glass is the frequency panel's gradient, the
+    markings its ink, the fill and needle the scheme's marker, and the peak
+    marker that ink again so it reads on the lit face."""
+    c = {k: v for k, v in pal.items() if isinstance(v, str)}
+    hi, mid, lo, ink = lcd_colours(pal)
+    marker = c["marker"]
+    return {
+        "face": mid,
+        "face2": hi,
+        "face_lo": lo,
+        "bezel": c["border"],
+        "major": ink,
+        "minor": blend(ink, mid, 0.35),
+        "number": ink,
+        "bar": marker,
+        "peak": ink,
+        "needle": shade(marker, -40),
+        "needle_edge": c["window"],
+        "caption": blend(ink, mid, 0.50),
+    }
+
+
 def stylesheet(pal: dict[str, str | float]) -> str:
     """The application-wide Qt style sheet for a scheme.
 
@@ -277,19 +336,7 @@ def stylesheet(pal: dict[str, str | float]) -> str:
     # The frequency panel is the one bright surface in the window: a warm
     # gradient derived from the scheme's accent, with dark ink on it.  Light
     # schemes get a pale version of their own accent so the contrast holds.
-    def shade(colour: str, factor: int) -> str:
-        """A colour lightened (factor > 0) or darkened (factor < 0)."""
-        r, g, b = rgb(colour)
-        if factor >= 0:
-            f = factor / 100.0
-            r, g, b = (int(v + (255 - v) * f) for v in (r, g, b))
-        else:
-            f = 1.0 + factor / 100.0
-            r, g, b = (int(v * f) for v in (r, g, b))
-        return f"#{r:02x}{g:02x}{b:02x}"
-    lcd_hi = shade(c["accent"], 22)
-    lcd_lo = shade(c["accent"], -18)
-    lcd_ink = "#1c1204" if sum(rgb(c["accent"])) > 260 else c["bright"]
+    lcd_hi, lcd_mid, lcd_lo, lcd_ink = lcd_colours(pal)
     return f"""
 QMainWindow, QDialog {{ background: {c['window']}; }}
 QStatusBar {{ background: {c['window']}; color: {c['muted']};
@@ -346,7 +393,7 @@ QFrame#topdeck {{
 }}
 QFrame#freqLcd {{
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 {lcd_hi}, stop:0.55 {c['accent']}, stop:1 {lcd_lo});
+        stop:0 {lcd_hi}, stop:0.55 {lcd_mid}, stop:1 {lcd_lo});
     border: 1px solid {lcd_hi}; border-radius: 9px;
 }}
 QDoubleSpinBox#freqDial {{
