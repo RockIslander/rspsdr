@@ -179,13 +179,17 @@ sample rate. They are in the settings pane with the rest of the receiver's own
 settings — the sample rate, the Centre box and the FFT — rather than among the
 controls the hand is on while listening.
 
-**The signal meters** — a bar across the row just above the picture and an
-analogue needle in the main card beside the squelch setting. Both show the same
+**The signal meters** — a bar across the row just above the picture and a large
+analogue needle in the top-right corner of the main card, inside the same inner
+margin as the frequency display and the rows under it. Both show the same
 number with the same scale, ballistics and calibration, so they never disagree.
 The bar runs the whole width of its row, with the scale printed across it — S1
 to S9 and then +20/+40/+60 dB — and the exact reading in figures at its
 right-hand end. The needle sits on an amber dial in the SDRME layout, with the
-same marks wrapped around an arc. Both are painted from one table of marks, the printed-dial
+same marks wrapped around an arc. When the window is too narrow to hold the
+needle beside the controls, the needle hides rather than making the window
+taller than the screen; the bar meter is still above the picture. Both are
+painted from one table of marks, the printed-dial
 convention: evenly spaced *by mark* rather than linear in dB, S1 to S9 in the
 first three fifths of the scale and the 10 dB steps above them in the rest, so
 the top of the scale is compressed the way a printed dial is. The bar wears the
@@ -733,7 +737,7 @@ checks where the bar meter *is*, as geometry: a strip across the row above the
 picture, and the width *of that row* rather than a fixed width of glass — the
 window is made narrower and wider again and the bar has to give the pixels up
 and take them back. It requires there to be one bar meter in the window, found
-by class, alongside the corner needle. The picture is held to
+by class, alongside the corner needle when there is room for it. The picture is held to
 one row of history per pixel of plot height the harshest way there is: the
 spectrum is parked at its floor and then at its ceiling, and the rows have to
 change by exactly what the tuning aid took. The tuned frequency is required to be

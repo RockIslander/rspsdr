@@ -437,6 +437,113 @@ class FlowLayout(QLayout):
         return y + line + m.bottom() - rect.y()
 
 
+class CornerLayout(QLayout):
+    """A full-width control column with a fixed box in its top-right corner.
+
+    The box sits inside the column's own margins, aligned with its top and
+    right edges.  When the column becomes too narrow to hold both side by
+    side -- a small window, or the settings sidebar open at the narrowest
+    width -- the box is hidden rather than forcing the window wider or taller
+    than the screen allows.  The bar meter is still above the picture.
+    """
+
+    def __init__(self, parent=None, spelling: int = 6):
+        super().__init__(parent)
+        self._items: list = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(spelling)
+
+    def addItem(self, item):                    # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index):                    # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):                    # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):              # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:        # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._place(QRect(0, 0, width, 0), dry=True)
+
+    def setGeometry(self, rect: QRect):         # noqa: N802
+        super().setGeometry(rect)
+        self._place(rect, dry=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        # The two parts never have to sit side by side: when the column is
+        # too narrow the corner box goes underneath, so the width floor is
+        # the wider of the two parts, not their sum.
+        if not self._items:
+            return QSize(0, 0)
+        widest = max(item.minimumSize().width() for item in self._items)
+        tallest = max(item.minimumSize().height() for item in self._items)
+        m = self.contentsMargins()
+        return QSize(widest + m.left() + m.right(),
+                     tallest + m.top() + m.bottom())
+
+    @staticmethod
+    def _height(widget: QWidget, width: int) -> int:
+        """The natural height of a widget at a given width."""
+        lay = widget.layout()
+        if lay is not None and lay.hasHeightForWidth():
+            return lay.heightForWidth(width)
+        if widget.hasHeightForWidth():
+            return widget.heightForWidth(width)
+        return widget.sizeHint().height()
+
+    def _place(self, rect: QRect, dry: bool) -> int:
+        m = self.contentsMargins()
+        area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        if not self._items:
+            return m.top() + m.bottom()
+        column_item = self._items[0]
+        corner_item = self._items[-1] if len(self._items) > 1 else None
+        column = column_item.widget()
+        corner = corner_item.widget() if corner_item is not None else None
+        gap = self.spacing()
+
+        if corner is None:
+            h = self._height(column, area.width()) if column is not None else 0
+            if not dry and column is not None:
+                column_item.setGeometry(QRect(area.x(), area.y(),
+                                              area.width(), h))
+            return h + m.top() + m.bottom()
+
+        corner_w = corner_item.sizeHint().width()
+        corner_h = corner_item.sizeHint().height()
+        column_min = column_item.minimumSize().width() if column is not None else 0
+        side_by_side = area.width() >= column_min + gap + corner_w
+        if side_by_side:
+            col_w = area.width() - gap - corner_w
+        else:
+            col_w = area.width()
+        col_h = self._height(column, col_w) if column is not None else 0
+        total_h = max(col_h, corner_h) if side_by_side else col_h
+        if not dry:
+            if corner.isVisible() != side_by_side:
+                corner.setVisible(side_by_side)
+            if column is not None:
+                column_item.setGeometry(QRect(area.x(), area.y(), col_w, col_h))
+            if side_by_side:
+                corner_item.setGeometry(
+                    QRect(area.x() + area.width() - corner_w, area.y(),
+                          corner_w, corner_h))
+        return total_h + m.top() + m.bottom()
+
+
+
 def mono_font(size: int, bold: bool = False) -> QFont:
     f = QFont("DejaVu Sans Mono")
     f.setStyleHint(QFont.StyleHint.Monospace)
@@ -1672,7 +1779,7 @@ class NeedleMeter(QWidget):
     It shares the scale, the ballistics and the calibration of the bar above
     the plots -- the same ``smeter.Ballistics`` and the same input -- so the
     two instruments never disagree.  The bar is the glance across the card;
-    this one is the familiar moving-coil face beside the squelch setting.
+    this one is the familiar moving-coil face in the card's top-right corner.
     """
 
     def __init__(self, ref_dbfs: float | None = None, face: str = "amber",
@@ -2413,6 +2520,17 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(5, 5, 5, 4)
         lay.setSpacing(4)
 
+        # The upper part of the card is a left column (LCD, Start and preset
+        # above the mode row) with the needle meter in the top-right corner.
+        # The needle sits inside the deck's own margins, the same 5 px as the
+        # LCD and the rows below, and is taller than a single control row.
+        upper = QWidget()
+        uh = CornerLayout(upper, spelling=6)
+
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(4)
         top = QWidget()
         th = QHBoxLayout(top)
         th.setContentsMargins(0, 0, 0, 0)
@@ -2420,9 +2538,20 @@ class MainWindow(QMainWindow):
         th.addWidget(self._build_tuning_row(), 0)
         th.addWidget(self._build_nav_col(), 0)
         th.addStretch(1)
-        lay.addWidget(top)
+        lv.addWidget(top)
+        lv.addWidget(self._build_mode_row())
+        uh.addWidget(left)
 
-        lay.addWidget(self._build_mode_row())
+        box = QFrame()
+        box.setObjectName("needlebox")
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(0)
+        self.needle = NeedleMeter(face="amber")
+        bv.addWidget(self.needle)
+        uh.addWidget(box)
+        lay.addWidget(upper)
+
         lay.addWidget(self._build_step_row())
         lay.addWidget(self._build_band_row())
         lay.addWidget(self._build_memory_row())
@@ -2728,6 +2857,9 @@ class MainWindow(QMainWindow):
         grid = QGridLayout(box)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(4)
+        # A little tighter than the other rows so the mode controls, filter,
+        # volume, NR and Squelch stay on one line beside the needle meter.
+        lay.setSpacing(4)
         for i, (label, key, _) in enumerate(MODES):
             b = QPushButton(label)
             b.setObjectName("modeBtn")
@@ -2797,18 +2929,6 @@ class MainWindow(QMainWindow):
         self.spn_sq.setValue(max(-140.0, float(self.settings.squelch_db)))
         self.spn_sq.setToolTip("Mute audio below this signal level (-140 = off)")
         lay.addWidget(self._pair("Squelch", self.spn_sq))
-
-        # The needle meter lives in the main card, beside the squelch setting,
-        # rather than up in the header: it is part of the receiver's controls,
-        # not the window's title.
-        box = QFrame()
-        box.setObjectName("needlebox")
-        bv = QVBoxLayout(box)
-        bv.setContentsMargins(0, 0, 0, 0)
-        bv.setSpacing(0)
-        self.needle = NeedleMeter(face="amber")
-        bv.addWidget(self.needle)
-        lay.addWidget(box)
 
         return w
 
@@ -3348,23 +3468,31 @@ class MainWindow(QMainWindow):
         width = max(200, max(self.width(), MIN_WIDTH) - side - 12)
         lay = self.main_col.layout()
         margins = lay.contentsMargins()
-        floor = (margins.top() + margins.bottom()
-                 + lay.spacing() * max(0, lay.count() - 1))
+        shown = []
         for i in range(lay.count()):
             wdg = lay.itemAt(i).widget()
-            if wdg is None or wdg.isHidden():
-                continue            # a hidden FT8 strip takes no height
+            if wdg is not None and not wdg.isHidden():
+                shown.append(wdg)   # a hidden FT8 strip takes no height
+        floor = (margins.top() + margins.bottom()
+                 + lay.spacing() * max(0, len(shown) - 1))
+        for wdg in shown:
             if wdg is self.split:
                 floor += PLOT_MIN_HEIGHT
             elif wdg.hasHeightForWidth():
                 floor += wdg.heightForWidth(width)
             else:
                 floor += wdg.sizeHint().height()
-        # The root margins and spacing (header, body) are outside main_col.
+        # The root margins and spacing (header, body) are outside main_col,
+        # and so is the header itself and the status strip under the window.
         root = self.centralWidget().layout()
         rm = root.contentsMargins()
         floor += (rm.top() + rm.bottom()
                   + root.spacing() * max(0, root.count() - 1))
+        head = root.itemAt(0).widget() if root.count() > 0 else None
+        if head is not None and not head.isHidden():
+            floor += head.sizeHint().height()
+        if hasattr(self, "status") and self.status is not None:
+            floor += self.status.sizeHint().height()
         floor = max(FOLDED_MIN_HEIGHT, int(floor))
         if floor != self.minimumHeight() or self.minimumWidth() != MIN_WIDTH:
             self.setMinimumSize(MIN_WIDTH, floor)
