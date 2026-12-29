@@ -185,16 +185,21 @@ margin as the frequency display and the rows under it. Both show the same
 number with the same scale, ballistics and calibration, so they never disagree.
 The bar runs the whole width of its row, with the scale printed across it — S1
 to S9 and then +20/+40/+60 dB — and the exact reading in figures at its
-right-hand end. The needle sits on an amber dial in the SDRME layout, with the
-same marks wrapped around an arc. When the window is too narrow to hold the
-needle beside the controls, the needle hides rather than making the window
-taller than the screen; the bar meter is still above the picture. Both are
-painted from one table of marks, the printed-dial
+right-hand end. The needle sits on a dial in the SDRME layout, with the same
+marks wrapped around an arc; its default amber face takes the colour scheme's
+panel, text and accent colours, so the dial matches the card in every scheme.
+Choosing Dark or Cream for the face gives the needle that fixed glass instead.
+When the window is too narrow to hold the needle beside the controls, the
+needle hides rather than making the window taller than the screen; the bar
+meter is still above the picture. Both are painted from one table of marks,
+the printed-dial
 convention: evenly spaced *by mark* rather than linear in dB, S1 to S9 in the
 first three fifths of the scale and the 10 dB steps above them in the rest, so
 the top of the scale is compressed the way a printed dial is. The bar wears the
-face of the later radios, the cream one of the older analogue sets or the warm
-amber face of the SDRME instrument (**Face**), and both carry the peak marker.
+face of the later radios, the cream one of the older analogue sets or the amber
+face of the SDRME instrument (**Face**), and both carry the peak marker. The
+needle's amber face follows the colour scheme; its dark and cream faces stay
+fixed.
 The scale is the IARU recommendation — S9 is −73 dBm, i.e. 50 µV into 50 Ω at
 the antenna socket, and each S unit below it is 6 dB — and both meters have the
 recommended quasi-peak ballistics: up in about 10 ms, down with a 500 ms time

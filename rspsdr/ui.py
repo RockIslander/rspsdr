@@ -1774,22 +1774,26 @@ OPEN_RETRY_TOTAL = 300.0    # stop asking after this long without the device
 
 
 class NeedleMeter(QWidget):
-    """The analogue S-meter in the main card: a red needle on amber.
+    """The analogue S-meter in the main card, inside the active colour scheme.
 
     It shares the scale, the ballistics and the calibration of the bar above
     the plots -- the same ``smeter.Ballistics`` and the same input -- so the
     two instruments never disagree.  The bar is the glance across the card;
     this one is the familiar moving-coil face in the card's top-right corner.
+    Its amber face takes the scheme's panel, text and accent colours so it
+    sits in the card; the two fixed faces (dark and cream) keep their own.
     """
 
     def __init__(self, ref_dbfs: float | None = None, face: str = "amber",
-                 peak: bool = True, parent: QWidget | None = None):
+                 peak: bool = True, parent: QWidget | None = None,
+                 theme: dict | None = None):
         super().__init__(parent)
         self.dial = smeter.Dial()
         self.ball = smeter.Ballistics()
         self.ref_dbfs = float(smeter.DEFAULT_REF_DBFS if ref_dbfs is None
                               else ref_dbfs)
         self.face = face if face in smeter.FACES else "amber"
+        self.theme = dict(theme) if theme is not None else None
         self.peak_on = bool(peak)
         self.level_dbfs = -200.0
         self.dbm = smeter.SCALE_LO_DBM
@@ -1830,13 +1834,33 @@ class NeedleMeter(QWidget):
         self.peak_on = bool(on)
         self.update()
 
+    def set_theme(self, pal: dict | None) -> None:
+        self.theme = dict(pal) if pal is not None else None
+        self.update()
+
     @staticmethod
     def _clamp(dbm: float) -> float:
         return max(smeter.SCALE_LO_DBM, min(float(dbm), smeter.SCALE_HI_DBM))
 
     @property
     def palette(self) -> dict:
-        return smeter.FACES[self.face]
+        base = smeter.FACES[self.face]
+        if self.face != "amber" or self.theme is None:
+            return base
+        t = self.theme
+        return {
+            **base,
+            "face": t["panel"],        # the card's own surface
+            "face2": t["panel"],
+            "bezel": t["border"],
+            "major": t["text"],
+            "minor": t["muted"],
+            "number": t["text"],
+            "peak": t["peak"],
+            "needle": t["accent"],
+            "needle_edge": t["window"],
+            "caption": t["muted"],
+        }
 
     def needle(self) -> tuple[float, float, float, float]:
         """The needle as a line in the widget's own coordinates."""
@@ -1873,7 +1897,7 @@ class NeedleMeter(QWidget):
     def _ensure_cache(self, col: dict, w: float, h: float) -> None:
         """Cache the face, its scale and its caption; only the needle moves."""
         ratio = self.devicePixelRatioF()
-        key = (w, h, self.face, ratio)
+        key = (w, h, self.face, ratio, tuple(sorted(col.items())))
         if key == self._cache_key and self._face_cache is not None:
             return
         pm = QPixmap(max(1, int(round(w * ratio))),
@@ -2547,7 +2571,7 @@ class MainWindow(QMainWindow):
         bv = QVBoxLayout(box)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(0)
-        self.needle = NeedleMeter(face="amber")
+        self.needle = NeedleMeter(face="amber", theme=self.theme)
         bv.addWidget(self.needle)
         uh.addWidget(box)
         lay.addWidget(upper)
@@ -2797,10 +2821,10 @@ class MainWindow(QMainWindow):
             self.cmb_sface.addItem(name.capitalize(), name)
         self.cmb_sface.setCurrentIndex(self.cmb_sface.findData("amber"))
         self.cmb_sface.setToolTip(
-            "Meter colouring: the amber backlit face of the SDRME-style meter, "
-            "the dark face of the later radios, or the cream one of the older "
-            "analogue sets.  The face is the meter's own -- a scheme does not "
-            "change it.")
+            "Meter colouring: the amber face of the SDRME-style meter, the "
+            "dark face of the later radios, or the cream one of the older "
+            "analogue sets.  On the corner needle, the amber face takes the "
+            "window's colour scheme; dark and cream keep their own glass.")
         self.cmb_sface.setMaximumWidth(105)
         lay.addWidget(self._pair("Face", self.cmb_sface))
 
@@ -3428,6 +3452,8 @@ class MainWindow(QMainWindow):
         for label, key in self._tinted:
             label.setStyleSheet(f"color:{p[key]}")
         self.ft8_panel.setStyleSheet(self._panel_style("ft8panel"))
+        if hasattr(self, "needle"):
+            self.needle.set_theme(p)
         self.btn_start.setStyleSheet(self._start_button_style(self._ui_running))
         # The FT8 readout says more than one thing in more than one colour, so
         # its own handler is what colours it: run it again for the new scheme.

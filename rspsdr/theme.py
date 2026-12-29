@@ -359,7 +359,7 @@ QFrame#sidepane {{
     border-radius: 6px;
 }}
 QScrollArea#sidebody {{ background: {c['panel']}; border: none; }}
-QFrame#needlebox {{ background: {c['window']}; border: none; }}
+QFrame#needlebox {{ background: {c['panel']}; border: none; }}
 QFrame#meterRow {{
     background: {c['panel']}; border: 1px solid {c['border']};
     border-radius: 6px;
