@@ -1,6 +1,6 @@
 """The window's colour schemes.
 
-Ten of them, in one table, so that a colour is never written down twice: the
+Eleven of them, in one table, so that a colour is never written down twice: the
 palette the widgets are filled from, the stylesheet the controls are styled
 with, the plots' own pens and backgrounds, and the handful of labels that used
 to carry a hard-coded hex value each.  ``rspsdr/ui.py`` is what puts one on the
@@ -48,9 +48,22 @@ KEYS = (
 )
 
 THEMES: dict[str, dict[str, str | float]] = {
-    # The default, and what the window looked like before there was a choice:
-    # near-black blue with a cyan trace.  Everything it paints was either in
-    # the source already or one shade of it.
+    # The default: the SDRME-style charcoal deck with a single warm amber
+    # accent, matching the orange frequency display and needle meter.  The
+    # plot stays near-black so the waterfall keeps its full contrast.
+    "sdrme": {
+        "window": "#17191c", "panel": "#23262a", "field": "#1b1e22",
+        "text": "#e6e8ea", "muted": "#9aa0a6", "bright": "#ffffff",
+        "accent": "#ffa31a", "peak": "#ffd166", "marker": "#ff6b4a",
+        "band": "#3f8f5a", "grid": "#4a5058", "grid_alpha": 0.22,
+        "plot": "#0e1012", "border": "#3a3f45",
+        "run": "#2e8b57", "run_hover": "#39a86b",
+        "stop": "#b33a2b", "stop_hover": "#cc4937",
+        "error": "#ff9a85", "highlight": "#4a3410",
+        "highlight_text": "#ffe2b0",
+    },
+    # The original default: near-black blue with a cyan trace.  Everything it
+    # paints was either in the source already or one shade of it.
     "night": {
         "window": "#0b0e13", "panel": "#151d27", "field": "#0f151d",
         "text": "#dbe6f0", "muted": "#7f97ab", "bright": "#e9f5ff",
@@ -188,12 +201,13 @@ THEMES: dict[str, dict[str, str | float]] = {
 
 # The order they are offered in: the default first, then alike-to-unlike, dark
 # before light.
-ORDER = ("night", "midnight", "ocean", "violet", "amber", "phosphor",
-         "slate", "mono", "paper", "daylight")
-DEFAULT = "night"
+ORDER = ("sdrme", "night", "midnight", "ocean", "violet", "amber",
+         "phosphor", "slate", "mono", "paper", "daylight")
+DEFAULT = "sdrme"
 
 # What the list shows: a name, and what to expect from it.
 LABELS: dict[str, tuple[str, str]] = {
+    "sdrme": ("SDRME", "charcoal deck with an amber frequency display"),
     "night": ("Night", "near-black blue with a cyan trace"),
     "midnight": ("Midnight", "deep indigo with a lavender trace"),
     "ocean": ("Ocean", "deep sea teal with an aqua trace"),
@@ -260,6 +274,22 @@ def stylesheet(pal: dict[str, str | float]) -> str:
       worse than no theme at all.
     """
     c = {k: v for k, v in pal.items() if isinstance(v, str)}
+    # The frequency panel is the one bright surface in the window: a warm
+    # gradient derived from the scheme's accent, with dark ink on it.  Light
+    # schemes get a pale version of their own accent so the contrast holds.
+    def shade(colour: str, factor: int) -> str:
+        """A colour lightened (factor > 0) or darkened (factor < 0)."""
+        r, g, b = rgb(colour)
+        if factor >= 0:
+            f = factor / 100.0
+            r, g, b = (int(v + (255 - v) * f) for v in (r, g, b))
+        else:
+            f = 1.0 + factor / 100.0
+            r, g, b = (int(v * f) for v in (r, g, b))
+        return f"#{r:02x}{g:02x}{b:02x}"
+    lcd_hi = shade(c["accent"], 22)
+    lcd_lo = shade(c["accent"], -18)
+    lcd_ink = "#1c1204" if sum(rgb(c["accent"])) > 260 else c["bright"]
     return f"""
 QMainWindow, QDialog {{ background: {c['window']}; }}
 QStatusBar {{ background: {c['window']}; color: {c['muted']};
@@ -268,7 +298,7 @@ QStatusBar::item {{ border: none; }}
 QLabel {{ background: transparent; color: {c['text']}; }}
 QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {{
     background: {c['field']}; color: {c['text']};
-    border: 1px solid {c['border']}; border-radius: 3px; padding: 1px 5px;
+    border: 1px solid {c['border']}; border-radius: 5px; padding: 1px 5px;
     selection-background-color: {c['highlight']};
     selection-color: {c['highlight_text']};
 }}
@@ -287,14 +317,52 @@ QComboBox QAbstractItemView {{
 }}
 QPushButton {{
     background: {c['panel']}; color: {c['text']};
-    border: 1px solid {c['border']}; border-radius: 4px; padding: 3px 9px;
+    border: 1px solid {c['border']}; border-radius: 6px; padding: 4px 10px;
 }}
 QPushButton:hover {{ border: 1px solid {c['accent']}; }}
 QPushButton:checked, QPushButton:pressed {{
     background: {c['highlight']}; color: {c['highlight_text']};
+    border: 1px solid {c['accent']};
 }}
 QPushButton:disabled {{
     color: {c['muted']}; border: 1px solid {c['border']};
+}}
+QPushButton#modeBtn {{
+    background: {c['panel']}; border: 1px solid {c['border']};
+    border-radius: 9px; padding: 5px 8px; font-weight: bold;
+}}
+QPushButton#modeBtn:checked {{
+    background: {c['highlight']}; color: {c['highlight_text']};
+    border: 1px solid {c['accent']};
+}}
+QPushButton#pill {{ padding: 2px 7px; border-radius: 9px; }}
+QPushButton#foldBtn {{
+    background: {c['panel']}; color: {c['accent']};
+    border: 1px solid {c['border']}; border-radius: 6px; padding: 4px 10px;
+}}
+QFrame#topdeck {{
+    background: {c['panel']}; border: 1px solid {c['border']};
+    border-radius: 8px;
+}}
+QFrame#freqLcd {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 {lcd_hi}, stop:0.55 {c['accent']}, stop:1 {lcd_lo});
+    border: 1px solid {lcd_hi}; border-radius: 9px;
+}}
+QDoubleSpinBox#freqDial {{
+    background: transparent; color: {lcd_ink};
+    border: none; padding: 0px 4px; font-weight: bold;
+}}
+QLabel#dialInfo {{ color: {lcd_ink}; background: transparent; }}
+QFrame#sidepane {{
+    background: {c['panel']}; border: 1px solid {c['border']};
+    border-radius: 6px;
+}}
+QScrollArea#sidebody {{ background: {c['panel']}; border: none; }}
+QFrame#needlebox {{ background: {c['window']}; border: none; }}
+QFrame#meterRow {{
+    background: {c['panel']}; border: 1px solid {c['border']};
+    border-radius: 6px;
 }}
 QCheckBox {{ background: transparent; color: {c['text']}; spacing: 5px; }}
 QCheckBox:disabled {{ color: {c['muted']}; }}

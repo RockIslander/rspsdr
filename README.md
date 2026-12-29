@@ -179,31 +179,27 @@ sample rate. They are in the settings pane with the rest of the receiver's own
 settings — the sample rate, the Centre box and the FFT — rather than among the
 controls the hand is on while listening.
 
-**The signal meter** — one meter, and it is a bar. It runs the whole width of
-the row above the picture, with the scale printed across it — S1 to S9 and then
-+20/+40/+60 dB — and the same reading in figures at its right-hand end: for the
-levels that fall between two marks, which is every level that is not exactly on
-one. There is no separate clock or gauge to read it beside; the figures are the
-exact figure and the bar is the glance.
-It used to be an analogue S-meter — a needle over a printed dial — with this bar
-under it as a second view of the same number. The needle is gone: it is an
-instrument you have to *look at*, and it cost 222 px of the window's height to
-say what 38 px says. Those pixels are the waterfall's now, which is the whole
-point of the change. What is left is painted from one table of marks, the same
-printed-dial convention a face uses — evenly spaced *by mark* rather than linear
-in dB, S1 to S9 in the first three fifths of the strip and the 10 dB steps above
-them in the rest, so the top of the scale is compressed the way a printed dial
-is. It wears the face of the later radios, or the cream one of the older
-analogue sets (**Face**), and it carries the peak marker.
+**The signal meters** — a bar across the row just above the picture and an
+analogue needle in the top-right corner. Both show the same number with the same
+scale, ballistics and calibration, so they never disagree. The bar runs the
+whole width of its row, with the scale printed across it — S1 to S9 and then
++20/+40/+60 dB — and the exact reading in figures at its right-hand end. The
+needle sits on an amber dial in the SDRME layout, with the same marks wrapped
+around an arc. Both are painted from one table of marks, the printed-dial
+convention: evenly spaced *by mark* rather than linear in dB, S1 to S9 in the
+first three fifths of the scale and the 10 dB steps above them in the rest, so
+the top of the scale is compressed the way a printed dial is. The bar wears the
+face of the later radios, the cream one of the older analogue sets or the warm
+amber face of the SDRME instrument (**Face**), and both carry the peak marker.
 The scale is the IARU recommendation — S9 is −73 dBm, i.e. 50 µV into 50 Ω at
-the antenna socket, and each S unit below it is 6 dB — and the bar has the
+the antenna socket, and each S unit below it is 6 dB — and both meters have the
 recommended quasi-peak ballistics: up in about 10 ms, down with a 500 ms time
 constant, with a **Peak** marker holding the highest level for half a second so
 a signal that comes and goes between two repaints is not missed. A bar can only
 be read to the distance between two of its marks (3 dB below S9, 5 dB above),
 which is why the exact figure is printed beside it ("S9 +20 dB   −53 dBm
 −25.0 dBFS"). Its own controls — the calibration, the peak marker and the face —
-are with the rest of the settings below the picture.
+are in the settings sidebar.
 
 It measures the level *inside the filter you are listening to*, taken before the
 audio AGC, the noise reduction, the squelch and the volume. So it does not
@@ -231,8 +227,9 @@ headless report prints. Switching the receiver off empties the bar
 rather than leaving it lit at the last signal, so a frozen
 reading can never be mistaken for a station still being heard.
 
-**The look of the window** — ten colour schemes (**Theme**): *Night*, the
-default, is the near-black blue with a cyan trace the window has always had;
+**The look of the window** — eleven colour schemes (**Theme**): *SDRME*, the
+default, is the charcoal deck with an amber frequency display and amber needle
+meter; *Night* is the near-black blue with a cyan trace the window had before;
 *Midnight* is deep indigo with a lavender trace; *Ocean* is teal-black with an
 aqua trace; *Violet* is dark plum with a bright violet trace; *Amber* is a valve
 set, a black dial with amber markings; *Phosphor* is green cathode-ray glow;
@@ -245,44 +242,34 @@ grid and the passband wash, so a scheme is a name rather than a dozen hex values
 scattered through two files. `--theme` opens in one without waiting to be
 chosen, and the one you last chose is remembered.
 
-**The waterfall is what the window is for.** Everything above it is one line of
-controls per row of the job — the device and what it is doing, the dial and the
-band, the mode and how it sounds, the memory channels, and the meter — and a row
-that wraps is two lines tall, so the rows are kept to one line each at any
-width the window will take. The dial is set in 28 pt type, the largest in the
-window; everything set once and then left alone (the sample rate, the hardware
-centre, the gains, the FFT, the FFT's size, the colour scheme, the CW pitch,
-the audio AGC, the meter's own setup) is in the settings pane below the picture
-instead, where it costs the waterfall nothing once the pane is folded.
+**The waterfall is what the window is for.** Above it sits the SDRME-style
+deck: the orange LCD frequency panel with its band readout, the Start button and
+preset jump, the mode, step and band pills, and the memory bar. The dial is set
+in 28 pt type, the largest in the window. Everything set once and then left alone
+— the sample rate, the hardware centre, the gains, the FFT, the FFT's size, the
+colour scheme, the CW pitch, the audio AGC, the meter's own setup and the
+waterfall levels — is folded into a scrolling sidebar on the right instead of
+taking rows from the picture.
 The picture itself is divided by a splitter whose divider you can drag, and the
 shares favour the history: the spectrum — the tuning aid — stops at 200 px in a
 very tall window and yields to the waterfall first in a short one, so what the
 divider really decides is how quickly the waterfall takes the rest. The
 frequency scale is drawn once, under the spectrum. The dB scale is an overlay
 inside the spectrum rather than a reserved column, so its labels sit over the
-left edge of the trace; the waterfall uses the full width of the window too,
-and both pictures share one frequency map. The `‹` and `›` buttons over the
-waterfall's edges page the view half a window left or right. At 1360x768 the window opens at
-1280x728, and the waterfall gets 304 px of history with the settings on show and
-386 with them folded — where, before all of this, the needle meter and the
-second frequency scale left it 152.
+left edge of the trace; the waterfall uses the full width of the picture area
+too, and both pictures share one frequency map. The `‹` and `›` buttons over
+the waterfall's edges page the view half a window left or right.
 
-**The controls fold away.** Everything below the picture — the settings, and
-the FT8 strip with them when it is up — is one pane with a **▾ Settings** button
-at its top left. Folding it (the button, or `Ctrl+H`) hides those rows and hands
-their height to the picture: at 1280x728 the picture goes from 389 px to 482,
-which is 93 px of waterfall that was not on screen before. The state is
-remembered with everything else, so a window left with the controls put away
-opens that way.
-While they *are* on show the window will not be made shorter than the rows are —
-728 px at its narrowest, because that is where the wrapped rows and the picture's
-own 220 px come to — since Qt would otherwise squeeze the picture to nothing and
-then cut the rows off at the bottom edge, with nothing on screen to say that the
-zoom buttons were down there. The meter is counted like any other row, so the
-squeeze lands on the picture rather than on the glass. Folding the pane drops
-the floor to the rows that are left plus the picture's own 220 px — the folded
-rows come to 443 px at 1280 wide and 535 at 780 — and the floor is never below
-560, so the whole thing stays usable on a small screen.
+**The settings sidebar folds away.** The settings are a narrow sidebar on the
+right with a **⚙ Settings** button in the header. Folding it (the button, or
+`Ctrl+H`) takes its width to zero, hides its body and hands the whole width to
+the picture and the waterfall; the button stays in the header so it can always
+be brought back. Open, the sidebar scrolls, so every control is reachable even
+when the window is at its shortest. The state is remembered with everything
+else, so a window left with the sidebar folded opens that way. While it is open
+the window will not shrink past the controls it is showing, folded or unfolded;
+the meter, the reading beside it and the tuned frequency are never squeezed out
+of the window.
 
 **Audio** — volume, mute, an audio AGC (worth leaving on for shortwave), and a
 squelch in dB.
@@ -334,7 +321,7 @@ it — the frequency, mode and filter, the CW pitch, the gains, the volume, the
 noise reduction and how hard it works, the squelch, the FFT size, the tuning
 step, the zoom, the waterfall's colours, levels and detail, the meter's S9
 calibration, its peak marker and which face it is drawn with, the colour scheme,
-whether the controls below the picture are folded away, the FT8 band and
+whether the settings sidebar is folded away, the FT8 band and
 whether it decodes every slot — and read back the next time the window opens,
 along with the window's own size, place and maximised state and the divider
 between the two plots. A window that was maximised comes back maximised, and
@@ -455,7 +442,7 @@ keeps the room it is promised.
 --nr/--nr-level      noise reduction on, and how hard (0..100)
 --ft8                decode FT8 headless and print it (see --freq as the dial)
 --mode ft8           open the GUI in FT8 mode, decoder armed
---theme NAME         open in a colour scheme (night, midnight, ocean,
+--theme NAME         open in a colour scheme (sdrme, night, midnight, ocean,
                      violet, amber, phosphor, slate, mono, paper,
                      daylight); default: the one last used
 --reset-settings     forget what was remembered; open on the defaults
@@ -742,24 +729,24 @@ signal meter with known levels and reads the pixels back: the light has to end
 where the scale puts S1, S5, S9 and S9+40, the strip has to be dark from end to
 end with the radio stopped, the half-second peak marker has to still be holding
 a signal the fill has left behind, and both faces have to take the fill. It
-checks where the meter *is*, as geometry: a strip across the row above the
-picture, and the width *of that row* rather than a fixed 472 px of glass — the
+checks where the bar meter *is*, as geometry: a strip across the row above the
+picture, and the width *of that row* rather than a fixed width of glass — the
 window is made narrower and wider again and the bar has to give the pixels up
-and take them back. It requires there to be one meter in the window and not two,
-found by class, so a dial cannot creep back in beside it. The picture is held to
+and take them back. It requires there to be one bar meter in the window, found
+by class, alongside the corner needle. The picture is held to
 one row of history per pixel of plot height the harshest way there is: the
 spectrum is parked at its floor and then at its ceiling, and the rows have to
 change by exactly what the tuning aid took. The tuned frequency is required to be
 the largest type in the window, with the whole of its reading inside its box,
 because the last digit of a frequency is the thing a narrow box loses. It checks
-the rows below the picture are one pane whose folding really does hand their
-height to the picture — the pane shrinks, the picture grows by what it gave up,
-the top of the picture does not move and the waterfall's own history gains rows —
-that the fold button stays on screen when everything else here is put away, that
-`Ctrl+H` folds and unfolds it too, and that the window refuses to shrink past the
-rows it is showing, folded or unfolded: the meter, the reading beside it and the
-tuned frequency are asked about by name, because those are the things that must
-never be squeezed out of the window. It walks every colour scheme and
+the settings are one sidebar whose folding really does hand its width to the
+picture — the pane goes to zero width, its body hides and the plot column and
+waterfall grow by what it gave up — that the fold button stays on screen when
+the sidebar is put away, that `Ctrl+H` folds and unfolds it too, and that the
+window refuses to shrink past the controls it is showing, folded or unfolded:
+the meter, the reading beside it and the tuned frequency are asked about by
+name, because those are the things that must never be squeezed out of the
+window. It walks every colour scheme and
 requires each to reach the plots, the stroked labels and the application's own
 style sheet, not just the combo box that names it. It
 also checks the window itself: that

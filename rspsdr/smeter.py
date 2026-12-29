@@ -129,6 +129,63 @@ for _k in range(1, 13):                   # S9 + 5 dB .. S9 + 60 dB
     MARKS.append((_dbm, f"+{_k * 5}" if _k % 4 == 0 else None, _k % 2 == 0))
 
 
+# --- the needle dial ------------------------------------------------------
+# The needle uses the same printed marks as the bar, but wraps them around an
+# arc: the marks are evenly spaced *by mark* and a level between two of them is
+# interpolated linearly in dB, which is the convention a moving-coil meter
+# face is drawn to.  The geometry lives here beside the bar so the widget that
+# paints the needle has no arithmetic of its own.
+DIAL_START_DEG = -50.0
+DIAL_SPAN_DEG = 100.0
+PIVOT_DROP = 0.22                # how far below the window the pivot sits
+NEEDLE_TOP_FRAC = 0.06           # the arc's top clearance inside the glass
+NEEDLE_WIDTH = 220
+NEEDLE_HEIGHT = 94
+
+
+class Dial:
+    """Where the needle points for a given level."""
+
+    def __init__(self, start_deg: float = DIAL_START_DEG,
+                 span_deg: float = DIAL_SPAN_DEG,
+                 marks: list[tuple[float, str | None, bool]] | None = None):
+        self.marks = list(marks if marks is not None else MARKS)
+        self.start_deg = float(start_deg)
+        self.span_deg = float(span_deg)
+        self._step = (self.span_deg / (len(self.marks) - 1)
+                      if len(self.marks) > 1 else 0.0)
+
+    def mark_angle(self, index: int) -> float:
+        """Angle of one mark, in degrees from vertical, positive to the right."""
+        return self.start_deg + index * self._step
+
+    def angle(self, dbm: float) -> float:
+        """Angle for a level in dBm, clamped to the ends of the dial."""
+        lo, hi = self.marks[0][0], self.marks[-1][0]
+        if dbm <= lo:
+            return self.mark_angle(0)
+        if dbm >= hi:
+            return self.mark_angle(len(self.marks) - 1)
+        for i in range(len(self.marks) - 1):
+            a, b = self.marks[i], self.marks[i + 1]
+            if a[0] <= dbm <= b[0]:
+                t = (dbm - a[0]) / (b[0] - a[0])
+                return self.mark_angle(i) + t * self._step
+        return self.mark_angle(len(self.marks) - 1)     # pragma: no cover
+
+
+def needle_geometry(rect_w: float, rect_h: float, angle_deg: float,
+                    radius_frac: float = 1.0) -> tuple[float, float, float, float]:
+    """The visible needle: pivot to arc, in the widget's own coordinates."""
+    cx = rect_w / 2.0
+    pivot_y = rect_h * (1.0 + PIVOT_DROP)
+    radius = (pivot_y - NEEDLE_TOP_FRAC * rect_h) * float(radius_frac)
+    rad = math.radians(angle_deg)
+    return (cx, pivot_y,
+            cx + radius * math.sin(rad),
+            pivot_y - radius * math.cos(rad))
+
+
 class Bar:
     """Where a level sits on the scale, and where that is along the strip.
 
@@ -188,7 +245,7 @@ class Bar:
 # window gives it, from its minimum up.  Everything here is either the height of
 # a band in the widget or the width of a line.
 BAR_HEIGHT = 38                 # the widget: the trough and the numbers under it
-BAR_MIN_WIDTH = 320             # what is left for it at the narrowest window
+BAR_MIN_WIDTH = 260             # what is left for it at the narrowest window
 BAR_TRACK = 18.0                # the depth of the filled trough
 BAR_EDGE = 8.0                  # the gap from the glass to its ends
 BAR_TOP = 3.0                   # and from the top of the glass to its top
@@ -196,7 +253,7 @@ BAR_R = 3.0                     # the trough's corner radius
 BAR_GLASS_R = 6.0               # the glass's
 BAR_BEZEL_W = 1.4
 BAR_MARK_W = (1.4, 0.8)         # (long mark, short mark)
-BAR_PEAK_W = 1.5
+BAR_PEAK_W = 2.0
 BAR_SHORT = 6.0                 # how far a short mark reaches up into the trough
 BAR_DARKEN = 150                # the trough is the face's colour, darkened
 BAR_TYPE_PT = 10                # the numbers under the trough
@@ -276,6 +333,9 @@ FACES: dict[str, dict[str, str]] = {
         "number": "#e9f5ff",
         "bar": "#e8362a",           # the filled strip
         "peak": "#ffd166",
+        "needle": "#e8362a",
+        "needle_edge": "#1a0b09",
+        "caption": "#7f97ab",
     },
     "cream": {
         "face": "#ded7c2",
@@ -286,6 +346,25 @@ FACES: dict[str, dict[str, str]] = {
         "number": "#17191c",
         "bar": "#b8231a",
         "peak": "#2f6f4f",
+        "needle": "#b8231a",
+        "needle_edge": "#5a4038",
+        "caption": "#5a5f68",
+    },
+    # The warm amber face of the SDRME-style instrument: a backlit scale
+    # with a dark red needle.  It is the default face of the window's corner
+    # needle, and the bar can wear it too.
+    "amber": {
+        "face": "#ef9f1c",
+        "face2": "#ffc24e",
+        "bezel": "#3a2a12",
+        "major": "#2a1a00",
+        "minor": "#6a4a12",
+        "number": "#2a1a00",
+        "bar": "#c0392b",
+        "peak": "#2f5f3e",
+        "needle": "#8f1d12",
+        "needle_edge": "#3a1408",
+        "caption": "#4a2f05",
     },
 }
-FACE_NAMES = ("dark", "cream")
+FACE_NAMES = ("amber", "dark", "cream")

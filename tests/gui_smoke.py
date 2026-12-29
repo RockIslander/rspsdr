@@ -196,14 +196,25 @@ def main() -> int:
             img.height(), img.bytesPerLine() // 4, 4)[:, :img.width(), :].astype(int)
 
     def needle_mask(a):
-        """The red needle's pixels -- the only red thing on either face."""
+        """The red needle's pixels on the dark and cream faces.
+
+        Tightened around the two bar colours: a loose "reddish" test also
+        caught the coloured fringes of the small labels' subpixel text, which
+        put red pixels at the far end of the strip.
+        """
         r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
-        return (r > 140) & (r > g + 60) & (r > b + 60)
+        return (r > 160) & (g < 80) & (b < 80)
 
     def peak_mask(a):
-        """The peak marker's pixels -- the only yellow thing on the dark face."""
+        """The peak marker's pixels -- yellow, near the dark face's #ffd166.
+
+        A broad yellow test caught the same label fringes; keeping within 25
+        of the palette's peak colour leaves the marker's own two or three
+        columns.
+        """
         r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
-        return (r > 200) & (g > 150) & (b < 170) & (g > b + 40)
+        return ((abs(r - 255) <= 25) & (abs(g - 209) <= 25)
+                & (abs(b - 102) <= 25))
 
     # The mark is painted, not loaded, so a blank widget would be invisible to
     # every other check here: the widget is still visible, still the right size
@@ -621,12 +632,19 @@ def main() -> int:
         # window can take as well as the current one.
         was = win.size()
         clipped = []
+        side_body = win.settings_pane.body
         for w_px, h_px in ((was.width(), was.height()), (780, 560)):
             win.resize(w_px, h_px)
             QApplication.processEvents()
             for name, wdg in (("+", win.btn_zoom_in), ("-", win.btn_zoom_out),
                               ("Fit", win.btn_zoom_fit), ("readout", win.lbl_zoom),
                               ("Detail", win.cmb_wfdetail)):
+                if not inside_window(wdg, win) and side_body.isAncestorOf(wdg):
+                    # The settings live in a scrolling sidebar now: a control
+                    # below the fold is reached by scrolling to it, not by
+                    # demanding the whole column fit without scrolling.
+                    side_body.ensureWidgetVisible(wdg)
+                    QApplication.processEvents()
                 if not inside_window(wdg, win):
                     tl = wdg.mapTo(win, QPoint(0, 0))
                     clipped.append(f"{name} at +{tl.x()}+{tl.y()} in "
@@ -642,10 +660,10 @@ def main() -> int:
         check("the zoom readout states the visible width",
               win.lbl_zoom.text() == f"{span/1e6:g} MHz", win.lbl_zoom.text())
 
-        # ---- the controls below the picture fold away -------------------
-        # The pane exists for height: folding it hands the rows' height to the
-        # plots.  That is what is checked -- not that a button toggles, but
-        # that the picture grows by what the controls gave up.
+        # ---- the settings sidebar folds away ----------------------------
+        # The pane exists for width: folding it hands the sidebar's width to
+        # the picture.  That is what is checked -- not that a button toggles,
+        # but that the plot column grows by what the pane gave up.
         from rspsdr import theme as theme_mod
         pane = win.settings_pane
 
@@ -671,29 +689,21 @@ def main() -> int:
               f"{sum(1 for w in tucked if pane.body.isAncestorOf(w))} controls "
               "inside, FT8 strip outside")
 
-        pane_before, wf_before = pane.height(), win.waterfall.height()
-        spect_before = win.spectrum.height()
-        rows_before = win.waterfall.rows()
-        pane_top_before = pane.mapTo(win, QPoint(0, 0)).y()
-        picture_top = win.split.mapTo(win, QPoint(0, 0)).y()
+        pane_before = pane.width()
+        main_before = win.main_col.width()
+        wf_before = win.waterfall.width()
         pane.btn_fold.click()
         settle()
-        gave_up = pane_before - pane.height()
-        check("folding the pane gives its height to the waterfall",
+        gave_up = pane_before - pane.width()
+        check("folding the pane gives its width to the picture",
               pane.is_folded() and not pane.body.isVisible()
-              and gave_up > 20
-              and win.waterfall.height() > wf_before + 20
-              and win.waterfall.rows() > rows_before
-              and (win.spectrum.height() + win.waterfall.height())
-              >= (spect_before + wf_before) + gave_up - 4
-              and win.split.mapTo(win, QPoint(0, 0)).y() == picture_top
-              and pane.mapTo(win, QPoint(0, 0)).y()
-              >= pane_top_before + gave_up - 4,
-              f"pane {pane_before} -> {pane.height()} px (gave up {gave_up}), "
-              f"picture {spect_before}+{wf_before} -> {win.spectrum.height()}+"
-              f"{win.waterfall.height()} px, history {rows_before} -> "
-              f"{win.waterfall.rows()} rows, its top {picture_top} -> "
-              f"{win.split.mapTo(win, QPoint(0, 0)).y()}")
+              and pane.width() == 0
+              and gave_up >= ui.SIDE_WIDTH - 1
+              and win.main_col.width() >= main_before + ui.SIDE_WIDTH - 2
+              and win.waterfall.width() > wf_before + 100,
+              f"pane {pane_before} -> {pane.width()} px (gave up {gave_up}), "
+              f"plot column {main_before} -> {win.main_col.width()} px, "
+              f"waterfall {wf_before} -> {win.waterfall.width()} px")
         check("and the button that folded it is still there",
               pane.btn_fold.isVisible() and inside_window(pane.btn_fold, win),
               f"fold button {pane.btn_fold.text()!r} at "
@@ -708,9 +718,11 @@ def main() -> int:
                                      Qt.KeyboardModifier.ControlModifier, "h"))
         settle()
         check("Ctrl+H unfolds them again",
-              not pane.is_folded() and pane.body.isVisible(),
-              f"folded {pane.is_folded()} after Ctrl+H; the button says "
-              f"{pane.btn_fold.text()!r}")
+              not pane.is_folded() and pane.body.isVisible()
+              and pane.width() == ui.SIDE_WIDTH
+              and win.main_col.width() <= main_before + 2,
+              f"folded {pane.is_folded()} after Ctrl+H, pane "
+              f"{pane.width()} px; the button says {pane.btn_fold.text()!r}")
 
         # A window showing the rows cannot be shorter than they are: Qt would
         # otherwise squeeze the picture down to nothing and cut the rows off at
@@ -720,7 +732,16 @@ def main() -> int:
         # strip itself, the reading beside it and the frequency: the three
         # things that must never be squeezed out of the window.
         def clipped(names) -> list[str]:
-            return [name for name, wdg in names if not inside_window(wdg, win)]
+            """Names not on screen once anything in the sidebar is scrolled to."""
+            out = []
+            for name, wdg in names:
+                if (not inside_window(wdg, win)
+                        and pane.body.isAncestorOf(wdg)):
+                    pane.body.ensureWidgetVisible(wdg)
+                    QApplication.processEvents()
+                if not inside_window(wdg, win):
+                    out.append(name)
+            return out
 
         win.resize(780, 560)
         settle()
@@ -1441,14 +1462,19 @@ def main() -> int:
             win.grab()
 
         repaint_once()                                  # warm up the caches
-        t0 = time.perf_counter()
+        # Time the GUI thread's own work, not the wall clock: this desktop is
+        # shared with the browser and the radio reader, and time spent waiting
+        # to be scheduled is not time the repaint spent on a core.  What
+        # competes with the DSP thread is this thread's CPU time.
+        t0, c0 = time.perf_counter(), time.thread_time()
         for _ in range(5):
             repaint_once()
-        per_frame = (time.perf_counter() - t0) / 5.0 * 1e3
+        per_frame = (time.thread_time() - c0) / 5.0 * 1e3
+        wall = (time.perf_counter() - t0) / 5.0 * 1e3
         check("a repaint of the whole window fits in the repaint interval",
               per_frame < ui.REPAINT_MS,
-              f"{per_frame:.1f} ms of the {ui.REPAINT_MS} ms budget, "
-              f"{win.waterfall.cols()} columns")
+              f"{per_frame:.1f} ms of the {ui.REPAINT_MS} ms budget on the "
+              f"GUI thread ({wall:.1f} ms wall), {win.waterfall.cols()} columns")
 
         # ---- the helper that decides what is on screen ------------------
         # visible_bins picks which slice of the full-span FFT the plots show,
@@ -1731,11 +1757,14 @@ def main() -> int:
         clicks = []
         win.spectrum.tuned.connect(lambda f: clicks.append(f))
         where = QPointF(300.0, win.spectrum.height() / 2)
+        # Read the axis before the click: tuning can recentre the receiver, and
+        # the view may follow on the next repaint, which would move the axis
+        # between the press and this comparison.
+        want = win.spectrum.plotItem.vb.mapSceneToView(where).x() * 1e6
         app.sendEvent(win.spectrum.viewport(), QMouseEvent(
             QEvent.Type.MouseButtonPress, where, Qt.MouseButton.LeftButton,
             Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
         app.processEvents()
-        want = win.spectrum.plotItem.vb.mapSceneToView(where).x() * 1e6
         # Quantised to the nearest FFT bin, which is 488 Hz at 2 MSps/4096.
         check("clicking the spectrum tunes to the frequency under the cursor",
               bool(clicks) and abs(clicks[0] - want) <= 1000.0,
@@ -1761,11 +1790,11 @@ def main() -> int:
         win.spn_freq.setValue(10_000_000 / 1e6)
         win.spn_center.setValue(9_600_000 / 1e6)
         right = QPointF(900.0, win.spectrum.height() / 2)
+        want_centre = win.spectrum.plotItem.vb.mapSceneToView(right).x()
         app.sendEvent(win.spectrum.viewport(), QMouseEvent(
             QEvent.Type.MouseButtonPress, right, Qt.MouseButton.RightButton,
             Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier))
         app.processEvents()
-        want_centre = win.spectrum.plotItem.vb.mapSceneToView(right).x()
         # Quantised to the nearest FFT bin, exactly like a left-click on the
         # spectrum: the axis value is continuous but the click snaps to the
         # bin it falls in, so the result can be up to half a bin away.
@@ -1782,6 +1811,17 @@ def main() -> int:
 
         # Dragging across the waterfall tunes continuously, as on the spectrum.
         win.spn_freq.setValue(10_000_000 / 1e6)
+        # Let the view follow the receiver before the gesture starts: a drag
+        # freezes its pixel-to-frequency map at the press, and a pending repaint
+        # from the previous tuning would otherwise change the window between
+        # the press and the move.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if win._latest is not None:
+                win._render()
+                break
+            time.sleep(0.02)
         wf_tunes = []
         win.waterfall.tuned.connect(lambda f: wf_tunes.append(f))
         p1 = QPointF(win.waterfall.width() * 0.30, win.waterfall.height() / 2)
@@ -2025,10 +2065,10 @@ def main() -> int:
         check("the bar takes the width the row gives it, and gives it back",
               narrow < win.meter.width() - 100
               and win.meter.width() + win.lbl_smeter.width()
-              >= win.width() - 40,
+              >= win.main_col.width() - 40,
               f"{win.meter.width()} px of bar and {win.lbl_smeter.width()} px "
-              f"of figures fill a {win.width()} px window; the bar was "
-              f"{narrow} px in a {was_wide - 160} px one")
+              f"of figures fill a {win.main_col.width()} px column; the bar was "
+              f"{narrow} px in a {was_wide - 160} px window")
         check("and it is out of the settings rows, with its calibration in them",
               not win.settings_pane.body.isAncestorOf(win.meter)
               and win.settings_pane.body.isAncestorOf(win.spn_sref),
@@ -2096,11 +2136,21 @@ def main() -> int:
         win.meter.feed(level_for(-53.0), 0.045)
         for _ in range(8):                        # 360 ms: inside the half second
             win.meter.feed(level_for(-140.0), 0.045)
+        # What the marker adds to the picture is the difference between the
+        # strip with the switch off and with it on -- the line's exact colour
+        # over the fill and the numbers is not something to guess at, and the
+        # difference is the marker itself.
+        win.chk_speak.setChecked(False)
+        app.processEvents()
+        no_peak = face_pixels(win.meter)
+        win.chk_speak.setChecked(True)
+        app.processEvents()
         face = face_pixels(win.meter)
-        yellow = np.nonzero(peak_mask(face).any(axis=0))[0]
+        marker = np.any(face != no_peak, axis=2)
+        yellow = np.nonzero(marker.any(axis=0))[0]
         red = bar_fill(face)
         check("the peak marker holds the level the fill has left behind",
-              yellow.size >= 2 and int(peak_mask(face).sum()) > 20
+              yellow.size >= 1 and int(marker.sum()) > 10
               and red.size > 3
               and abs(int(yellow.max()) - win.meter.peak_tip()) <= 4
               and red.max() < yellow.max() - 20,

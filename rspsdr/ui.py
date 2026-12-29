@@ -69,12 +69,12 @@ from PyQt6.QtCore import (QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt,
                           QTimer, pyqtSignal)
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QKeySequence,
                          QLinearGradient, QPainter, QPainterPath, QPalette,
-                         QPen, QShortcut)
+                         QPen, QPixmap, QShortcut)
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout,
-    QHeaderView, QInputDialog, QLabel, QLayout, QMainWindow, QMessageBox,
-    QPushButton, QSizePolicy, QSlider, QSplitter, QTableWidget,
-    QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QMainWindow,
+    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter,
+    QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import bands, ft8, logo, prefs, smeter, theme
@@ -245,6 +245,11 @@ WF_BLANK_DB = -200.0
 # for 536 px at the width the window opens at, so the constant below is what
 # applies there.  Both are inside the screen.
 MIN_WIDTH = 780
+# The settings live in a sidebar on the right, with the three rows stacked
+# inside a scroll area.  It folds to zero width -- not to a narrow strip with
+# the controls still on show -- so "collapsed" really means the picture has
+# the whole window back.
+SIDE_WIDTH = 240
 # The smallest a window may ever be, whatever the rows would allow.  It is not
 # the whole answer for a window whose rows wrap -- see _update_floor: the rows
 # that are on show are counted there like any others, and at the narrowest width
@@ -1417,6 +1422,9 @@ class SignalMeter(QWidget):
         self.level_dbfs = -200.0        # the passband level, as last measured
         self.dbm = smeter.SCALE_LO_DBM  # what the bar is showing
         self.peak_dbm = smeter.SCALE_LO_DBM
+        self._cache_key: tuple | None = None
+        self._bg_cache: QPixmap | None = None
+        self._marks_cache: QPixmap | None = None
         self.setMinimumWidth(smeter.BAR_MIN_WIDTH)
         self.setFixedHeight(smeter.BAR_HEIGHT)
         policy = self.sizePolicy()
@@ -1507,43 +1515,119 @@ class SignalMeter(QWidget):
         finally:
             p.end()
 
-    def _paint(self, p: QPainter) -> None:
-        # Antialiasing on here, unlike the plots: this is a strip of thin lines
-        # and small type in a widget a few hundred pixels wide, where the
-        # stair-stepping is the first thing anyone would notice, and the cost is
-        # a fraction of a millisecond.
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        col = self.palette
-        w, h = float(self.width()), float(self.height())
-        glass = QPainterPath()
-        glass.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0),
-                             smeter.BAR_GLASS_R, smeter.BAR_GLASS_R)
-        sheen = QLinearGradient(0.0, 0.0, 0.0, h)
-        sheen.setColorAt(0.0, QColor(col["face2"]))
-        sheen.setColorAt(0.5, QColor(col["face"]))
-        sheen.setColorAt(1.0, QColor(col["face"]))
-        p.fillPath(glass, QBrush(sheen))
-        bezel = QPen(QColor(col["bezel"]))
-        bezel.setWidthF(smeter.BAR_BEZEL_W)
-        p.setPen(bezel)
-        p.drawPath(glass)
+    @staticmethod
+    def _glass_path(w: float, h: float) -> QPainterPath:
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0),
+                            smeter.BAR_GLASS_R, smeter.BAR_GLASS_R)
+        return path
+
+    @staticmethod
+    def _trough_path(w: float) -> QPainterPath:
+        left = smeter.BAR_EDGE
+        span = w - 2.0 * left
+        trough = QPainterPath()
+        trough.addRoundedRect(
+            QRectF(left, smeter.BAR_TOP, span, smeter.BAR_TRACK),
+            smeter.BAR_R, smeter.BAR_R)
+        return trough
+
+    def _ensure_cache(self, col: dict, w: float, h: float) -> None:
+        """Cache the face and the printed scale, which never move between frames.
+
+        The live parts -- the fill and the peak marker -- are painted on top.
+        A full-width strip repainted at 22 frames a second was spending most of
+        its time re-drawing the glass gradient, the bezel and thirty marks that
+        are identical every time; keeping those in pixmaps leaves a frame with
+        two blits and a rectangle.
+        """
+        ratio = self.devicePixelRatioF()
+        key = (w, h, self.face, ratio)
+        if key == self._cache_key and self._bg_cache is not None:
+            return
+        pw = max(1, int(round(w * ratio)))
+        ph = max(1, int(round(h * ratio)))
+        bg = QPixmap(pw, ph)
+        bg.setDevicePixelRatio(ratio)
+        bg.fill(Qt.GlobalColor.transparent)
+        marks = QPixmap(pw, ph)
+        marks.setDevicePixelRatio(ratio)
+        marks.fill(Qt.GlobalColor.transparent)
+
+        q = QPainter(bg)
+        try:
+            q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            glass = self._glass_path(w, h)
+            sheen = QLinearGradient(0.0, 0.0, 0.0, h)
+            sheen.setColorAt(0.0, QColor(col["face2"]))
+            sheen.setColorAt(0.5, QColor(col["face"]))
+            sheen.setColorAt(1.0, QColor(col["face"]))
+            q.fillPath(glass, QBrush(sheen))
+            bezel = QPen(QColor(col["bezel"]))
+            bezel.setWidthF(smeter.BAR_BEZEL_W)
+            q.setPen(bezel)
+            q.drawPath(glass)
+            # The trough is the face's own colour darkened, so that it is an
+            # inset on either face without a third colour in the table.
+            q.save()
+            q.setClipPath(glass)
+            q.fillPath(self._trough_path(w),
+                       QBrush(QColor(col["face"]).darker(smeter.BAR_DARKEN)))
+            q.restore()
+        finally:
+            q.end()
 
         left = smeter.BAR_EDGE
         span = w - 2.0 * left
         top, deep = smeter.BAR_TOP, smeter.BAR_TRACK
-        trough = QPainterPath()
-        trough.addRoundedRect(QRectF(left, top, span, deep),
-                              smeter.BAR_R, smeter.BAR_R)
-        p.save()
-        p.setClipPath(glass)            # nothing is drawn outside the glass
-        # The trough is the face's own colour darkened, so that it is an inset on
-        # either face without a third colour in the table.
-        p.fillPath(trough, QBrush(QColor(col["face"]).darker(smeter.BAR_DARKEN)))
+        q = QPainter(marks)
+        try:
+            q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            q.setFont(mono_font(smeter.BAR_TYPE_PT))
+            q.save()
+            q.setClipPath(self._glass_path(w, h))
+            for i, (_dbm, label, major) in enumerate(self.bar.marks):
+                x = left + self.bar.mark_position(i) * span
+                pen = QPen(QColor(col["major"] if major else col["minor"]))
+                pen.setWidthF(smeter.BAR_MARK_W[0] if major
+                              else smeter.BAR_MARK_W[1])
+                q.setPen(pen)
+                reach = deep if major else smeter.BAR_SHORT
+                q.drawLine(QPointF(x, top + deep),
+                           QPointF(x, top + deep - reach))
+                if label:
+                    q.setPen(QPen(QColor(col["number"])))
+                    # Centred under its mark, and moved inwards when that would
+                    # run off the glass: the marks at either end of the scale
+                    # are where the face runs out, and half a number is worse
+                    # than a number a few pixels inboard of its own tick.
+                    width = float(q.fontMetrics().horizontalAdvance(label))
+                    x0 = min(max(x - width / 2.0, 2.0), w - 2.0 - width)
+                    q.drawText(QRectF(x0, top + deep + 1.0, width + 1.0,
+                                      h - top - deep - 3.0),
+                               int(Qt.AlignmentFlag.AlignLeft
+                                   | Qt.AlignmentFlag.AlignVCenter), label)
+            q.restore()
+        finally:
+            q.end()
+        self._cache_key = key
+        self._bg_cache = bg
+        self._marks_cache = marks
 
+    def _paint(self, p: QPainter) -> None:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        col = self.palette
+        w, h = float(self.width()), float(self.height())
+        self._ensure_cache(col, w, h)
+        if self._bg_cache is not None:
+            p.drawPixmap(0, 0, self._bg_cache)
+
+        left = smeter.BAR_EDGE
+        top, deep = smeter.BAR_TOP, smeter.BAR_TRACK
         tip = self.tip()
         if tip > left + 0.5:
             p.save()
-            p.setClipPath(trough)
+            p.setClipPath(self._trough_path(w))
             p.fillRect(QRectF(left, top, tip - left, deep),
                        QColor(col["bar"]))
             p.restore()
@@ -1551,34 +1635,18 @@ class SignalMeter(QWidget):
         # The marks go over the fill, so that they read across it as they do
         # across an empty trough, and the numbers sit under them: the scale's
         # own marks, at the scale's own levels.
-        p.setFont(mono_font(smeter.BAR_TYPE_PT))
-        for i, (_dbm, label, major) in enumerate(self.bar.marks):
-            x = left + self.bar.mark_position(i) * span
-            pen = QPen(QColor(col["major"] if major else col["minor"]))
-            pen.setWidthF(smeter.BAR_MARK_W[0] if major else smeter.BAR_MARK_W[1])
-            p.setPen(pen)
-            reach = deep if major else smeter.BAR_SHORT
-            p.drawLine(QPointF(x, top + deep), QPointF(x, top + deep - reach))
-            if label:
-                p.setPen(QPen(QColor(col["number"])))
-                # Centred under its mark, and moved inwards when that would run
-                # off the glass: the marks at either end of the scale are where
-                # the face runs out, and half a number is worse than a number a
-                # few pixels inboard of its own tick.
-                width = float(p.fontMetrics().horizontalAdvance(label))
-                x0 = min(max(x - width / 2.0, 2.0), w - 2.0 - width)
-                p.drawText(QRectF(x0, top + deep + 1.0, width + 1.0,
-                                  h - top - deep - 3.0),
-                           int(Qt.AlignmentFlag.AlignLeft
-                               | Qt.AlignmentFlag.AlignVCenter), label)
+        if self._marks_cache is not None:
+            p.drawPixmap(0, 0, self._marks_cache)
 
         peak = self.peak_tip()
         if peak is not None:
+            p.save()
+            p.setClipPath(self._glass_path(w, h))
             pen = QPen(QColor(col["peak"]))
             pen.setWidthF(smeter.BAR_PEAK_W)
             p.setPen(pen)
             p.drawLine(QPointF(peak, top + 0.5), QPointF(peak, top + deep - 0.5))
-        p.restore()
+            p.restore()
 
 
 
@@ -1596,6 +1664,208 @@ class SignalMeter(QWidget):
 OPEN_RETRY_FIRST = 1.0      # seconds before the first retry
 OPEN_RETRY_MAX = 5.0        # longest gap between attempts after that
 OPEN_RETRY_TOTAL = 300.0    # stop asking after this long without the device
+
+
+class NeedleMeter(QWidget):
+    """The analogue S-meter in the top-right corner: a red needle on amber.
+
+    It shares the scale, the ballistics and the calibration of the bar above
+    the plots -- the same ``smeter.Ballistics`` and the same input -- so the
+    two instruments never disagree.  The bar is the glance across the deck;
+    this one is the familiar moving-coil face the SDRME layout puts in the
+    corner.
+    """
+
+    def __init__(self, ref_dbfs: float | None = None, face: str = "amber",
+                 peak: bool = True, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.dial = smeter.Dial()
+        self.ball = smeter.Ballistics()
+        self.ref_dbfs = float(smeter.DEFAULT_REF_DBFS if ref_dbfs is None
+                              else ref_dbfs)
+        self.face = face if face in smeter.FACES else "amber"
+        self.peak_on = bool(peak)
+        self.level_dbfs = -200.0
+        self.dbm = smeter.SCALE_LO_DBM
+        self.peak_dbm = smeter.SCALE_LO_DBM
+        self._cache_key: tuple | None = None
+        self._face_cache: QPixmap | None = None
+        self.setFixedSize(smeter.NEEDLE_WIDTH, smeter.NEEDLE_HEIGHT)
+        self.setToolTip(
+            "Signal strength on the IARU scale: S9 is -73 dBm (50 uV into "
+            "50 ohms), each S unit below it is 6 dB, and above it the steps "
+            "are 10 dB.  The needle uses the same ballistics and calibration "
+            "as the bar above the plots.")
+
+    def feed(self, dbfs: float, dt: float) -> None:
+        self.level_dbfs = float(dbfs)
+        value, peak = self.ball.update(smeter.dbm_for_dbfs(dbfs, self.ref_dbfs),
+                                       dt)
+        self.dbm = self._clamp(value)
+        self.peak_dbm = self._clamp(peak)
+        self.update()
+
+    def reset(self) -> None:
+        self.ball.reset()
+        self.level_dbfs = -200.0
+        self.dbm = self.peak_dbm = smeter.SCALE_LO_DBM
+        self.update()
+
+    def set_ref(self, ref_dbfs: float) -> None:
+        self.ref_dbfs = float(ref_dbfs)
+        self.ball.reset()
+        self.update()
+
+    def set_face(self, name: str) -> None:
+        self.face = name if name in smeter.FACES else "amber"
+        self.update()
+
+    def set_peak(self, on: bool) -> None:
+        self.peak_on = bool(on)
+        self.update()
+
+    @staticmethod
+    def _clamp(dbm: float) -> float:
+        return max(smeter.SCALE_LO_DBM, min(float(dbm), smeter.SCALE_HI_DBM))
+
+    @property
+    def palette(self) -> dict:
+        return smeter.FACES[self.face]
+
+    def needle(self) -> tuple[float, float, float, float]:
+        """The needle as a line in the widget's own coordinates."""
+        return smeter.needle_geometry(self.width(), self.height(),
+                                      self.dial.angle(self.dbm))
+
+    def peak_needle(self) -> tuple[float, float, float, float] | None:
+        if not self.peak_on:
+            return None
+        return smeter.needle_geometry(self.width(), self.height(),
+                                      self.dial.angle(self.peak_dbm), 0.94)
+
+    def level_dbm(self) -> float:
+        return smeter.dbm_for_dbfs(self.level_dbfs, self.ref_dbfs)
+
+    def reading_text(self) -> str:
+        if self.level_dbfs <= -190.0:
+            return "--"
+        return smeter.reading(self.level_dbm())
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        try:
+            self._paint(p)
+        finally:
+            p.end()
+
+    @staticmethod
+    def _glass_path(w: float, h: float) -> QPainterPath:
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), 7.0, 7.0)
+        return path
+
+    def _ensure_cache(self, col: dict, w: float, h: float) -> None:
+        """Cache the face, its scale and its caption; only the needle moves."""
+        ratio = self.devicePixelRatioF()
+        key = (w, h, self.face, ratio)
+        if key == self._cache_key and self._face_cache is not None:
+            return
+        pm = QPixmap(max(1, int(round(w * ratio))),
+                     max(1, int(round(h * ratio))))
+        pm.setDevicePixelRatio(ratio)
+        pm.fill(Qt.GlobalColor.transparent)
+        q = QPainter(pm)
+        try:
+            q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            glass = self._glass_path(w, h)
+            sheen = QLinearGradient(0.0, 0.0, 0.0, h)
+            sheen.setColorAt(0.0, QColor(col["face2"]))
+            sheen.setColorAt(0.5, QColor(col["face"]))
+            sheen.setColorAt(1.0, QColor(col["face"]))
+            q.fillPath(glass, QBrush(sheen))
+            bezel = QPen(QColor(col["bezel"]))
+            bezel.setWidthF(1.4)
+            q.setPen(bezel)
+            q.drawPath(glass)
+
+            q.save()
+            q.setClipPath(glass)
+            q.setFont(mono_font(7))
+            for i, (_dbm, label, major) in enumerate(self.dial.marks):
+                angle = self.dial.mark_angle(i)
+                inner = smeter.needle_geometry(w, h, angle,
+                                               self._frac(6.0, h))
+                outer = smeter.needle_geometry(w, h, angle, 1.0)
+                pen = QPen(QColor(col["major"] if major else col["minor"]))
+                pen.setWidthF(1.4 if major else 0.8)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                q.setPen(pen)
+                q.drawLine(QPointF(outer[2], outer[3]),
+                           QPointF(inner[2], inner[3]))
+                if label:
+                    spot = smeter.needle_geometry(
+                        w, h, angle, self._frac(17.0, h))
+                    q.setPen(QPen(QColor(col["number"])))
+                    q.drawText(QRectF(spot[2] - 13.0, spot[3] - 5.0,
+                                      26.0, 11.0),
+                               int(Qt.AlignmentFlag.AlignCenter), label)
+            q.restore()
+
+            q.setFont(mono_font(7))
+            band = QRectF(7.0, h - 15.0, w - 14.0, 11.0)
+            q.setPen(QPen(QColor(col["caption"])))
+            q.drawText(band, int(Qt.AlignmentFlag.AlignLeft
+                                | Qt.AlignmentFlag.AlignVCenter), "S-METER")
+        finally:
+            q.end()
+        self._cache_key = key
+        self._face_cache = pm
+
+    def _paint(self, p: QPainter) -> None:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        col = self.palette
+        w, h = float(self.width()), float(self.height())
+        self._ensure_cache(col, w, h)
+        if self._face_cache is not None:
+            p.drawPixmap(0, 0, self._face_cache)
+
+        p.save()
+        p.setClipPath(self._glass_path(w, h))
+        peak = self.peak_needle()
+        if peak is not None:
+            self._paint_needle(p, peak, col["peak"], 1.5)
+        self._paint_needle(p, self.needle(), col["needle"], 1.8,
+                           col["needle_edge"])
+        p.restore()
+
+        p.setFont(mono_font(7))
+        band = QRectF(7.0, h - 15.0, w - 14.0, 11.0)
+        p.setPen(QPen(QColor(col["number"])))
+        p.drawText(band, int(Qt.AlignmentFlag.AlignRight
+                            | Qt.AlignmentFlag.AlignVCenter),
+                   self.reading_text())
+
+    @staticmethod
+    def _frac(short_by: float, h: float) -> float:
+        pivot_y = h * (1.0 + smeter.PIVOT_DROP)
+        full = pivot_y - smeter.NEEDLE_TOP_FRAC * h
+        return max(0.05, (full - short_by) / full)
+
+    @staticmethod
+    def _paint_needle(p: QPainter, line, colour: str, width: float,
+                      edge: str | None = None) -> None:
+        x1, y1, x2, y2 = line
+        if edge is not None:
+            outline = QPen(QColor(edge))
+            outline.setWidthF(width + 1.6)
+            outline.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(outline)
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+        pen = QPen(QColor(colour))
+        pen.setWidthF(width)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
 
 class DeviceOpener(QObject):
@@ -1675,58 +1945,57 @@ class DeviceOpener(QObject):
         self._try_now()
 
 
-class SettingsPane(QWidget):
-    """Every control below the picture, folded away when it is not wanted.
+class SettingsPane(QFrame):
+    """The settings sidebar: every setting folded into one side panel.
 
-    The picture is what is being watched and the controls are what is being
-    changed, and on a short window the two compete for the same height.
-    Shutting this pane hides its rows, and the splitter above takes the space
-    back -- the waterfall grows by exactly what the rows were using: 120 px of
-    it on a 1360x768 screen, and more again once the rows have wrapped on a
-    narrow one.
+    The SDRME layout puts the picture across the whole window and tucks the
+    settings into a panel that slides in from the side; that is what this is.
+    Open it is a narrow column with its rows stacked and scrolled; folded it
+    has zero width and its body is hidden, so the plots take back every pixel.
 
-    The fold button is part of the pane rather than a row inside it, because
-    it is the one thing here that has to stay reachable when everything else
-    has been put away.  The state is called *folded* everywhere -- the file,
-    the shortcut and the tests -- so that one word means one thing.
+    The fold button lives in the window header so it stays reachable while the
+    pane itself has no width at all.  The state is called *folded* everywhere --
+    the file, the shortcut and the tests -- so that one word means one thing.
     """
 
     folded = pyqtSignal(bool)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self.setObjectName("sidepane")
         self._folded = False
         self._rows: list[QWidget] = []
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(3)
-
-        head = QWidget()
-        h = QHBoxLayout(head)
-        h.setContentsMargins(4, 0, 4, 0)
-        h.setSpacing(8)
-        self.btn_fold = QPushButton()
+        self.btn_fold = QPushButton("⚙  Settings")
+        self.btn_fold.setObjectName("foldBtn")
         self.btn_fold.setCheckable(True)
         self.btn_fold.setToolTip(
-            "Fold the controls below the waterfall away and give their height "
-            "to the waterfall (Ctrl+H)")
+            "Fold the settings panel away and give the width to the picture "
+            "(Ctrl+H)")
         self.btn_fold.clicked.connect(lambda: self.set_folded(not self._folded))
-        h.addWidget(self.btn_fold)
-        self.lbl_hint = QLabel("")
-        h.addWidget(self.lbl_hint)
-        h.addStretch(1)
-        self.head = head
-        lay.addWidget(head)
 
-        self.body = QWidget()
-        self.body_lay = QVBoxLayout(self.body)
-        self.body_lay.setContentsMargins(0, 0, 0, 0)
-        self.body_lay.setSpacing(3)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.body = QScrollArea()
+        self.body.setObjectName("sidebody")
+        self.body.setWidgetResizable(True)
+        self.body.setFrameShape(QFrame.Shape.NoFrame)
+        self.body.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        inner = QWidget()
+        self.body_lay = QVBoxLayout(inner)
+        self.body_lay.setContentsMargins(4, 4, 4, 4)
+        self.body_lay.setSpacing(5)
+        self.lbl_hint = QLabel("")
+        self.lbl_hint.setWordWrap(True)
+        self.body_lay.addWidget(self.lbl_hint)
+        self.body.setWidget(inner)
         lay.addWidget(self.body)
+        self.setFixedWidth(SIDE_WIDTH)
         self._sync()
 
     def add_row(self, row: QWidget):
-        """Add one control row to the half of the pane that folds."""
+        """Add one settings group to the part of the pane that folds."""
         self._rows.append(row)
         self.body_lay.addWidget(row)
 
@@ -1753,11 +2022,13 @@ class SettingsPane(QWidget):
     def _sync(self):
         shown = not self._folded
         self.body.setVisible(shown)
+        self.setFixedWidth(SIDE_WIDTH if shown else 0)
         self.btn_fold.setChecked(self._folded)
-        self.btn_fold.setText("▸  Settings" if self._folded else "▾  Settings")
+        self.btn_fold.setText("⚙  Settings" if shown else "▸  Settings")
         self.lbl_hint.setText(
-            "folded away — the waterfall has the height" if self._folded else
-            "every control below the picture; hide them for a taller waterfall")
+            "Settings are hidden.  Press Ctrl+H or the Settings button to bring "
+            "them back." if self._folded else
+            "Theme, receiver, waterfall and meter settings.")
 
 
 class StepSpinBox(QDoubleSpinBox):
@@ -1872,6 +2143,7 @@ class MainWindow(QMainWindow):
         # still being built, when _freq_changed declines to run; name the band
         # it came back on now that the widgets are settled.
         self._update_band_readout(self.settings.tuned_freq)
+        self._update_dial_info()
         # ... and with the pane's state settled, the shortest this window may
         # be (before _restore_window_state, which asks for it).
         self._update_floor()
@@ -1913,65 +2185,51 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         central = QWidget()
         root = QVBoxLayout(central)
-        # The tightest margins and spacing Qt will give: every pixel between
-        # the rows is a pixel the picture does not have, and the rows are
-        # already the shortest they can be at the controls they hold.
-        root.setContentsMargins(3, 3, 3, 2)
-        root.setSpacing(2)
+        root.setContentsMargins(4, 3, 4, 2)
+        root.setSpacing(3)
 
+        # The settings pane is built first because its fold button lives in
+        # the header, where it stays reachable when the pane has no width.
+        self.settings_pane = SettingsPane()
         root.addWidget(self._build_header())
-        root.addWidget(self._build_tuning_row())
-        root.addWidget(self._build_mode_row())
-        root.addWidget(self._build_memory_row())
-        # The last row before the picture, and the one nearest it: the meter
-        # shows what the picture below it shows, and the eye that glances at it
-        # is already on the top of the display.
-        root.addWidget(self._build_meter_row())
+
+        self.main_col = QWidget()
+        main_lay = QVBoxLayout(self.main_col)
+        main_lay.setContentsMargins(0, 0, 0, 0)
+        main_lay.setSpacing(3)
+        main_lay.addWidget(self._build_deck())
+        # The bar meter is still the strip immediately above the picture; the
+        # needle meter in the header corner is a second view of the same
+        # reading, not a replacement for it.
+        main_lay.addWidget(self._build_meter_row())
 
         self.spectrum = SpectrumPlot()
         self.waterfall = WaterfallPlot()
-        # The picture's two halves, and the priority between them in one place:
-        # the spectrum is the tuning aid, the waterfall is what is being watched,
-        # so the spectrum has a ceiling -- a quarter of what the two would take
-        # together in a tall window -- and the waterfall has everything else.
-        # Each has a floor as well, and the spectrum's is the smaller, so that a
-        # window too short for both squeezes the tuning aid first and the
-        # history last.  Both plots prefer, by their own size hints, to be the
-        # other way round -- 218 px of spectrum against 58 of waterfall -- which
-        # is why the shares are set here rather than left to the splitter.
         self.spectrum.setMinimumHeight(SPECTRUM_MIN_H)
         self.spectrum.setMaximumHeight(SPECTRUM_MAX_H)
         self.waterfall.setMinimumHeight(WATERFALL_MIN_H)
         self.split = QSplitter(Qt.Orientation.Vertical)
         self.split.addWidget(self.spectrum)
         self.split.addWidget(self.waterfall)
-        # One part tuning aid to four of history to open with: in a short
-        # window the spectrum is at its floor within a pixel or two of this
-        # anyway, and in a tall one it stops at SPECTRUM_MAX_H, so what the
-        # share really decides is how quickly the waterfall takes the rest.
-        # The divider is the user's to drag from there, and is remembered.
         self.split.setSizes([160, 680])
-        root.addWidget(self.split, 1)
+        main_lay.addWidget(self.split, 1)
 
-        # Everything that is set rather than listened to, in one pane that
-        # folds away (Ctrl+H, and remembered).  With it shut, the height these
-        # rows were using is the splitter's, so the waterfall grows by what the
-        # controls gave up.  The FT8 strip is deliberately *not* in here: it is
-        # a decode log that appears when the mode is selected, not a setting,
-        # and folding the settings away must not take the log with them.
-        self.settings_pane = SettingsPane()
+        # The FT8 log is not a setting: it stays with the picture when the
+        # settings sidebar folds away.
+        self.ft8_panel = self._build_ft8_panel()
+        main_lay.addWidget(self.ft8_panel)
+
+        body = QWidget()
+        body_lay = QHBoxLayout(body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(4)
+        body_lay.addWidget(self.main_col, 1)
         self.settings_pane.add_row(self._build_look_row())
         self.settings_pane.add_row(self._build_rf_row())
         self.settings_pane.add_row(self._build_waterfall_row())
         self._tint(self.settings_pane.lbl_hint, "muted")
-        root.addWidget(self.settings_pane)
-
-        # Last, under the controls, and hidden until FT8 is selected: a decode
-        # list belongs at the foot of the window, where it reads as a log and
-        # where making it appear does not move the controls the pointer is
-        # already aiming at.
-        self.ft8_panel = self._build_ft8_panel()
-        root.addWidget(self.ft8_panel)
+        body_lay.addWidget(self.settings_pane, 0)
+        root.addWidget(body, 1)
         self.setCentralWidget(central)
 
         # The status strip: the cursor readout at the left, then what the
@@ -2045,24 +2303,36 @@ class MainWindow(QMainWindow):
         return widget
 
     def _build_header(self) -> QWidget:
-        """The application's mark and name, across the top of the window."""
+        """The mark and name, the settings fold button and the needle meter."""
         w = QWidget()
         h = QHBoxLayout(w)
-        h.setContentsMargins(4, 0, 4, 0)
+        h.setContentsMargins(4, 1, 4, 1)
         h.setSpacing(9)
 
         mark = logo.Logo(30)
-        h.addWidget(mark)
+        h.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
 
         name = QLabel(logo.APP_NAME)
         name.setFont(mono_font(17, True))
         self._tint(name, "bright")
-        h.addWidget(name)
+        h.addWidget(name, 0, Qt.AlignmentFlag.AlignVCenter)
 
         tag = QLabel(logo.APP_TAGLINE)
         self._tint(tag, "muted")
-        h.addWidget(tag)
+        h.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
         h.addStretch(1)
+
+        h.addWidget(self.settings_pane.btn_fold, 0,
+                    Qt.AlignmentFlag.AlignVCenter)
+
+        box = QFrame()
+        box.setObjectName("needlebox")
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(0)
+        self.needle = NeedleMeter(face="amber")
+        bv.addWidget(self.needle)
+        h.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.logo = mark
         self.lbl_app = name
@@ -2113,18 +2383,19 @@ class MainWindow(QMainWindow):
         can say.  Its setup -- the calibration, the peak marker and the face --
         is with the rest of the settings below the picture.
         """
-        w = QWidget()
+        w = QFrame()
+        w.setObjectName("meterRow")
         h = QHBoxLayout(w)
-        h.setContentsMargins(4, 0, 4, 0)
-        h.setSpacing(8)
+        h.setContentsMargins(2, 1, 2, 1)
+        h.setSpacing(6)
 
-        self.meter = SignalMeter()
+        self.meter = SignalMeter(face="amber")
         h.addWidget(self.meter, 1)      # the bar takes the width it can get
 
         self.lbl_smeter = QLabel("")            # the same reading as text
         self.lbl_smeter.setFont(mono_font(12))
         self._tint(self.lbl_smeter, "text")
-        self.lbl_smeter.setMinimumWidth(210)
+        self.lbl_smeter.setMinimumWidth(180)
         self.lbl_smeter.setAlignment(Qt.AlignmentFlag.AlignRight
                                      | Qt.AlignmentFlag.AlignVCenter)
         h.addWidget(self.lbl_smeter)
@@ -2135,8 +2406,217 @@ class MainWindow(QMainWindow):
         # and lay the scale's numbers over the row below.  Fixed, the squeeze
         # lands where it belongs: on the picture, which is the one thing here
         # that still looks like itself when it is short.
-        w.setFixedHeight(smeter.BAR_HEIGHT)
+        w.setFixedHeight(smeter.BAR_HEIGHT + 4)
         return w
+
+    def _build_deck(self) -> QWidget:
+        """The control deck above the picture, in the SDRME layout.
+
+        A bright LCD-style frequency panel at the left, the Start button and
+        the preset shortcut beside it, the mode buttons as a grid of rounded
+        pills, then the step and band rows, and the memory bar.  The settings
+        are not here: they live in the sidebar that folds away.
+        """
+        deck = QFrame()
+        deck.setObjectName("topdeck")
+        lay = QVBoxLayout(deck)
+        lay.setContentsMargins(5, 5, 5, 4)
+        lay.setSpacing(4)
+
+        top = QWidget()
+        th = QHBoxLayout(top)
+        th.setContentsMargins(0, 0, 0, 0)
+        th.setSpacing(6)
+        th.addWidget(self._build_tuning_row(), 0)
+        th.addWidget(self._build_nav_col(), 0)
+        th.addStretch(1)
+        lay.addWidget(top)
+
+        lay.addWidget(self._build_mode_row())
+        lay.addWidget(self._build_step_row())
+        lay.addWidget(self._build_band_row())
+        lay.addWidget(self._build_memory_row())
+        return deck
+
+    def _build_tuning_row(self) -> QWidget:
+        """The amber LCD frequency display, the loudest thing in the window."""
+        w = QFrame()
+        w.setObjectName("freqLcd")
+        w.setMinimumWidth(290)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(10, 2, 10, 3)
+        lay.setSpacing(0)
+
+        self.spn_freq = StepSpinBox()
+        self.spn_freq.setObjectName("freqDial")
+        self.spn_freq.setDecimals(6)
+        self.spn_freq.setRange(0.01, 2000.0)
+        self.spn_freq.setSuffix(" MHz")
+        # The tuned frequency is still the largest type in the window, sized
+        # to hold the whole reading ("9805.000000 MHz") without clipping.
+        self.spn_freq.setFont(mono_font(24, True))
+        self.spn_freq.setMinimumWidth(270)
+        self.spn_freq.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        self.spn_freq.setAlignment(Qt.AlignmentFlag.AlignHCenter
+                                   | Qt.AlignmentFlag.AlignVCenter)
+        self.spn_freq.setValue(self.settings.tuned_freq / 1e6)
+        lay.addWidget(self.spn_freq)
+
+        self.lbl_dialinfo = QLabel("")
+        self.lbl_dialinfo.setObjectName("dialInfo")
+        self.lbl_dialinfo.setFont(mono_font(9))
+        self.lbl_dialinfo.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(self.lbl_dialinfo)
+        return w
+
+    def _build_nav_col(self) -> QWidget:
+        """Start, the band the dial is in, and the preset shortcut."""
+        w = QWidget()
+        w.setMinimumWidth(190)
+        w.setMaximumWidth(235)
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(3)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+        self.btn_start = QPushButton("▶  Start")
+        self.btn_start.setMinimumWidth(88)
+        self.btn_start.setStyleSheet(self._start_button_style(False))
+        row.addWidget(self.btn_start)
+        self.lbl_band = QLabel("—")
+        self.lbl_band.setFont(mono_font(11, True))
+        self._tint(self.lbl_band, "accent")
+        self.lbl_band.setMinimumWidth(90)
+        row.addWidget(self.lbl_band, 1)
+        v.addLayout(row)
+
+        self.cmb_preset = QComboBox()
+        self.cmb_preset.addItem("Presets…", None)
+        for group, items in bands.presets_by_group():
+            self.cmb_preset.insertSeparator(self.cmb_preset.count())
+            self.cmb_preset.addItem(group, None)
+            head = self.cmb_preset.model().item(self.cmb_preset.count() - 1)
+            head.setFlags(Qt.ItemFlag.NoItemFlags)
+            font = head.font()
+            font.setItalic(True)
+            head.setFont(font)
+            for p in items:
+                self.cmb_preset.addItem(f"{p.name}  {p.freq/1e6:.4f}", p)
+        self.cmb_preset.setMinimumWidth(190)
+        v.addWidget(self.cmb_preset)
+        return w
+
+    def _build_step_row(self) -> QWidget:
+        """The tuning step as a row of pill buttons, as in the SDRME deck."""
+        w, lay = self._row()
+        self.lbl_step = QLabel("STEP")
+        self.lbl_step.setFont(mono_font(8, True))
+        self._tint(self.lbl_step, "muted")
+        lay.addWidget(self.lbl_step)
+
+        self.btn_step_down = QPushButton("◀")
+        self.btn_step_down.setFixedWidth(26)
+        self.btn_step_down.setFixedHeight(22)
+        self.btn_step_down.setToolTip("Step the tuning down by the step size")
+        self.btn_step_down.clicked.connect(lambda: self._step_tune(-1))
+        lay.addWidget(self.btn_step_down)
+        self.btn_step_up = QPushButton("▶")
+        self.btn_step_up.setFixedWidth(26)
+        self.btn_step_up.setFixedHeight(22)
+        self.btn_step_up.setToolTip("Step the tuning up by the step size")
+        self.btn_step_up.clicked.connect(lambda: self._step_tune(1))
+        lay.addWidget(self.btn_step_up)
+
+        # The combo is the data model the settings file and the tests speak to;
+        # the pills are the visible control and drive it.
+        self.cmb_step = QComboBox(w)
+        for name, val in STEPS:
+            self.cmb_step.addItem(name, val)
+        self.cmb_step.setCurrentIndex(3)
+        self.cmb_step.hide()
+
+        self.step_buttons = {}
+        for name, val in STEPS:
+            b = QPushButton(name)
+            b.setObjectName("pill")
+            b.setCheckable(True)
+            b.setFixedHeight(22)
+            b.setFont(mono_font(8))
+            b.clicked.connect(
+                lambda _=False, v=val: self._step_button_clicked(v))
+            lay.addWidget(b)
+            self.step_buttons[val] = b
+        self._sync_step_buttons()
+        return w
+
+    def _step_button_clicked(self, val: int):
+        idx = self.cmb_step.findData(int(val))
+        if idx >= 0:
+            self.cmb_step.setCurrentIndex(idx)
+
+    def _sync_step_buttons(self):
+        for val, btn in getattr(self, "step_buttons", {}).items():
+            btn.setChecked(int(val) == int(self._step))
+
+    def _build_band_row(self) -> QWidget:
+        """Quick band jumps as pills, plus the full band list on the end."""
+        w, lay = self._row()
+        self.lbl_bandrow = QLabel("BAND")
+        self.lbl_bandrow.setFont(mono_font(8, True))
+        self._tint(self.lbl_bandrow, "muted")
+        lay.addWidget(self.lbl_bandrow)
+
+        self.cmb_band = QComboBox()
+        self.cmb_band.addItem("Jump to band…", None)
+        self.cmb_band.insertSeparator(1)
+        for bd in bands.HAM_BANDS:
+            self.cmb_band.addItem(f"Ham {bd.name}   ({bd.note})", bd)
+        self.cmb_band.insertSeparator(self.cmb_band.count())
+        for bd in bands.SW_BANDS:
+            self.cmb_band.addItem(f"SW  {bd.name}", bd)
+        self.cmb_band.insertSeparator(self.cmb_band.count())
+        for bd in bands.AIR_BANDS:
+            self.cmb_band.addItem(f"{bd.name}   ({bd.note})", bd)
+        self.cmb_band.insertSeparator(self.cmb_band.count())
+        for bd in bands.VHF_BANDS:
+            self.cmb_band.addItem(f"{bd.name}   ({bd.note})", bd)
+        self.cmb_band.insertSeparator(self.cmb_band.count())
+        for bd in bands.UHF_BANDS:
+            self.cmb_band.addItem(f"{bd.name}   ({bd.note})", bd)
+        self.cmb_band.setMinimumWidth(150)
+        self.cmb_band.setToolTip("Jump to a band's reference channel")
+        lay.addWidget(self.cmb_band)
+
+        quick = [next(b for b in bands.HAM_BANDS if b.name == name)
+                 for name in ("160m", "80m", "40m", "30m", "20m", "17m",
+                              "15m", "12m", "10m", "6m", "2m", "70cm")]
+        quick.append(next(b for b in bands.AIR_BANDS if b.name == "Air band"))
+        quick.extend(next(b for b in bands.VHF_BANDS if b.name == name)
+                     for name in ("Marine ship", "NOAA weather"))
+        quick.append(next(b for b in bands.UHF_BANDS
+                          if b.name == "UHF land mobile"))
+        self.band_buttons = {}
+        for bd in quick:
+            b = QPushButton(bd.name)
+            b.setObjectName("pill")
+            b.setCheckable(True)
+            b.setFixedHeight(22)
+            b.setFont(mono_font(8))
+            b.setToolTip(bd.note or bd.name)
+            b.clicked.connect(
+                lambda _=False, band=bd: self._band_button_clicked(band))
+            lay.addWidget(b)
+            self.band_buttons[bd] = b
+        return w
+
+    def _band_button_clicked(self, bd: bands.Band):
+        for i in range(self.cmb_band.count()):
+            if self.cmb_band.itemData(i) == bd:
+                self.cmb_band.setCurrentIndex(i)
+                break
+        self._update_band_readout(self.settings.tuned_freq)
 
     def _build_look_row(self) -> QWidget:
         """How the window looks, how the audio is set, what the meter reads.
@@ -2196,11 +2676,13 @@ class MainWindow(QMainWindow):
         self.cmb_sface = QComboBox()
         for name in smeter.FACE_NAMES:
             self.cmb_sface.addItem(name.capitalize(), name)
+        self.cmb_sface.setCurrentIndex(self.cmb_sface.findData("amber"))
         self.cmb_sface.setToolTip(
-            "Meter colouring: the dark face of the later radios, or the cream "
-            "one of the older analogue sets.  The face is the meter's own -- a "
-            "scheme does not change it -- and the cream one is the one that "
-            "sits well on the Daylight scheme.")
+            "Meter colouring: the amber backlit face of the SDRME-style meter, "
+            "the dark face of the later radios, or the cream one of the older "
+            "analogue sets.  The face is the meter's own -- a scheme does not "
+            "change it.")
+        self.cmb_sface.setMaximumWidth(105)
         lay.addWidget(self._pair("Face", self.cmb_sface))
 
         sep = QFrame()
@@ -2247,116 +2729,26 @@ class MainWindow(QMainWindow):
 
         return w
 
-    def _build_tuning_row(self) -> QWidget:
-        """What the operator tunes *with*, and nothing else.
-
-        The row wraps, and a wrapped row is two lines tall -- 43 px of picture
-        at 1280 px wide -- so what is on it decides how big the waterfall is.
-        The receiver's own settings (the sample rate, the hardware centre, the
-        gains, the FFT) are not here: they are in the pane below the picture,
-        with the receiver's other settings, where they cost the picture nothing
-        while the pane is folded.  What is left is the dial, the band, the step
-        and the two shortcuts to a band or a preset -- read or used every
-        session, and worth the pixels.
-        """
-        w, lay = self._row()
-
-        self.btn_start = QPushButton("▶  Start")
-        self.btn_start.setMinimumWidth(96)
-        self.btn_start.setStyleSheet(self._start_button_style(False))
-        lay.addWidget(self.btn_start)
-
-        self.spn_freq = StepSpinBox()
-        self.spn_freq.setDecimals(6)
-        self.spn_freq.setRange(0.01, 2000.0)
-        self.spn_freq.setSuffix(" MHz")
-        # The tuned frequency is the one number in this window that is read from
-        # across the room, so it is set in the largest type here: 28 pt, on a
-        # box wide enough for the longest reading it can hold ("0000.000 MHz"
-        # at a narrow width, or a 9-digit frequency) without the last digit
-        # being clipped off.
-        self.spn_freq.setFont(mono_font(28, True))
-        self.spn_freq.setMinimumWidth(350)
-        self.spn_freq.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
-        self.spn_freq.setValue(self.settings.tuned_freq / 1e6)
-        lay.addWidget(self.spn_freq)
-
-        # The band the dial is sitting in.  Wide enough for the longest name
-        # in the plan ("UHF land mobile") so the row does not shuffle sideways
-        # as the dial crosses from one block into the next.
-        self.lbl_band = QLabel("—")
-        self.lbl_band.setFont(mono_font(11, True))
-        self._tint(self.lbl_band, "accent")
-        self.lbl_band.setMinimumWidth(160)
-        lay.addWidget(self.lbl_band)
-
-        self.btn_step_down = QPushButton("◀")
-        self.btn_step_down.setFixedWidth(30)
-        self.btn_step_down.setToolTip("Step the tuning down by the step size")
-        self.btn_step_down.clicked.connect(lambda: self._step_tune(-1))
-        lay.addWidget(self.btn_step_down)
-        self.btn_step_up = QPushButton("▶")
-        self.btn_step_up.setFixedWidth(30)
-        self.btn_step_up.setToolTip("Step the tuning up by the step size")
-        self.btn_step_up.clicked.connect(lambda: self._step_tune(1))
-        lay.addWidget(self.btn_step_up)
-
-        self.cmb_step = QComboBox()
-        for name, val in STEPS:
-            self.cmb_step.addItem(name, val)
-        self.cmb_step.setCurrentIndex(3)
-        lay.addWidget(self.cmb_step)
-
-        self.cmb_band = QComboBox()
-        self.cmb_band.addItem("Jump to band…", None)
-        self.cmb_band.insertSeparator(1)
-        for bd in bands.HAM_BANDS:
-            self.cmb_band.addItem(f"Ham {bd.name}   ({bd.note})", bd)
-        self.cmb_band.insertSeparator(self.cmb_band.count())
-        for bd in bands.SW_BANDS:
-            self.cmb_band.addItem(f"SW  {bd.name}", bd)
-        self.cmb_band.insertSeparator(self.cmb_band.count())
-        for bd in bands.AIR_BANDS:
-            self.cmb_band.addItem(f"{bd.name}   ({bd.note})", bd)
-        self.cmb_band.insertSeparator(self.cmb_band.count())
-        for bd in bands.VHF_BANDS:
-            self.cmb_band.addItem(f"{bd.name}   ({bd.note})", bd)
-        self.cmb_band.insertSeparator(self.cmb_band.count())
-        for bd in bands.UHF_BANDS:
-            self.cmb_band.addItem(f"{bd.name}   ({bd.note})", bd)
-        lay.addWidget(self.cmb_band)
-
-        self.cmb_preset = QComboBox()
-        self.cmb_preset.addItem("Presets…", None)
-        # A flat run of presets is hard to scan now that there are enough of
-        # them to cover every service, so they are listed under the section
-        # headings from bands.PRESET_GROUPS, with a rule between sections.  A
-        # heading is disabled -- it is there to be read, not picked -- and the
-        # presets themselves stay ordinary selectable entries under it.
-        for group, items in bands.presets_by_group():
-            self.cmb_preset.insertSeparator(self.cmb_preset.count())
-            self.cmb_preset.addItem(group, None)
-            head = self.cmb_preset.model().item(self.cmb_preset.count() - 1)
-            head.setFlags(Qt.ItemFlag.NoItemFlags)
-            font = head.font()
-            font.setItalic(True)
-            head.setFont(font)
-            for p in items:
-                self.cmb_preset.addItem(f"{p.name}  {p.freq/1e6:.4f}", p)
-        lay.addWidget(self.cmb_preset)
-
-        return w
-
     def _build_mode_row(self) -> QWidget:
         w, lay = self._row()
 
+        # A 3-column grid of rounded mode buttons, as in the SDRME deck.
         self.mode_buttons = {}
-        for label, key, _ in MODES:
+        box = QWidget()
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(4)
+        for i, (label, key, _) in enumerate(MODES):
             b = QPushButton(label)
+            b.setObjectName("modeBtn")
             b.setCheckable(True)
-            b.setFixedWidth(46)
+            b.setFixedSize(92, 28)
             self.mode_buttons[key] = b
-        lay.addWidget(self._pair("Mode", *self.mode_buttons.values()))
+            if key == "ft8":
+                grid.addWidget(b, i // 3, 0, 1, 3)
+            else:
+                grid.addWidget(b, i // 3, i % 3)
+        lay.addWidget(self._pair("Mode", box))
         # Tick the mode the window was started in.  Not _select_mode: the
         # receiver is already running the settings it was built with (possibly
         # "--bw" off the command line), and all that was ever wrong here was
@@ -2482,7 +2874,7 @@ class MainWindow(QMainWindow):
         self.spn_center.setSuffix(" MHz")
         self.spn_center.setSingleStep(0.1)
         self.spn_center.setValue(self.settings.center_freq / 1e6)
-        self.spn_center.setMinimumWidth(150)
+        self.spn_center.setMinimumWidth(110)
         self.btn_recentre = QPushButton("⌖")
         self.btn_recentre.setToolTip("Recentre the spectrum on the tuned frequency")
         self.btn_recentre.setFixedWidth(30)
@@ -2499,11 +2891,11 @@ class MainWindow(QMainWindow):
         self.sld_if = QSlider(Qt.Orientation.Horizontal)
         self.sld_if.setRange(20, 59)
         self.sld_if.setValue(int(self.settings.if_gain))
-        self.sld_if.setFixedWidth(160)
+        self.sld_if.setFixedWidth(78)
         self.lbl_if = QLabel(f"{int(self.settings.if_gain)} dB")
         self.lbl_if.setFont(mono_font(9))
         self._tint(self.lbl_if, "muted")
-        self.lbl_if.setMinimumWidth(48)
+        self.lbl_if.setMinimumWidth(34)
         lay.addWidget(self._pair("IF gain", self.sld_if, self.lbl_if))
 
         self.cmb_rf = QComboBox()
@@ -2598,6 +2990,7 @@ class MainWindow(QMainWindow):
         self.cmb_cmap = QComboBox()
         for name, key in COLORMAPS:
             self.cmb_cmap.addItem(name, key)
+        self.cmb_cmap.setMaximumWidth(100)
         self.chk_cmrev = QCheckBox("Reverse")
         self.chk_cmrev.setToolTip("Swap the dark and bright ends of the colour map")
         lay.addWidget(self._pair("Colour", self.cmb_cmap, self.chk_cmrev))
@@ -2639,24 +3032,35 @@ class MainWindow(QMainWindow):
         # Buttons as well as the list: the list says what the magnification is,
         # the buttons are how you change it without having to open anything.
         self.btn_zoom_out = QPushButton("−")
-        self.btn_zoom_out.setFixedWidth(28)
+        self.btn_zoom_out.setObjectName("pill")
+        self.btn_zoom_out.setFixedWidth(22)
         self.btn_zoom_out.setToolTip("Zoom out — show a wider span")
         self.btn_zoom_out.clicked.connect(lambda: self._zoom_step(-1))
         self.btn_zoom_in = QPushButton("+")
-        self.btn_zoom_in.setFixedWidth(28)
+        self.btn_zoom_in.setObjectName("pill")
+        self.btn_zoom_in.setFixedWidth(22)
         self.btn_zoom_in.setToolTip("Zoom in — magnify a narrower span")
         self.btn_zoom_in.clicked.connect(lambda: self._zoom_step(1))
         self.btn_zoom_fit = QPushButton("Fit")
+        self.btn_zoom_fit.setObjectName("pill")
+        self.btn_zoom_fit.setFixedWidth(32)
         self.btn_zoom_fit.setToolTip("Show the whole receiver span (zoom 1x)")
         self.btn_zoom_fit.clicked.connect(self._zoom_fit)
         self.lbl_zoom = QLabel()
         self.lbl_zoom.setFont(mono_font(9))
         self._tint(self.lbl_zoom, "muted")
-        self.lbl_zoom.setMinimumWidth(66)
+        self.lbl_zoom.setMinimumWidth(40)
         self.lbl_zoom.setToolTip("The frequency width currently on screen")
-        lay.addWidget(self._pair("Zoom", self.btn_zoom_out, self.cmb_zoom,
-                                 self.btn_zoom_in, self.btn_zoom_fit,
-                                 self.lbl_zoom))
+        self.cmb_zoom.setFixedWidth(58)
+        zb = QWidget()
+        zl = QHBoxLayout(zb)
+        zl.setContentsMargins(0, 0, 0, 0)
+        zl.setSpacing(2)
+        zl.addWidget(QLabel("Zoom"))
+        for zw in (self.btn_zoom_out, self.cmb_zoom, self.btn_zoom_in,
+                   self.btn_zoom_fit, self.lbl_zoom):
+            zl.addWidget(zw)
+        lay.addWidget(zb)
         self._update_zoom_readout()
 
         return w
@@ -2917,41 +3321,33 @@ class MainWindow(QMainWindow):
         self.settings_pane.toggle()
 
     def _settings_folded(self, _folded: bool):
-        """The pane was folded or unfolded: the plots take the height either
-        way, and the window may not need to be as tall as it just was."""
+        """The pane was folded or unfolded: the picture has the width back,
+        and the floor may have changed with the deck's wrapping."""
         self._update_floor()
         self._remember_soon()
 
     def _update_floor(self):
         """The shortest this window may be, given what it is showing now.
 
-        With the controls folded away that is the small fixed floor the window
-        has always had.  With them on show it is what they actually need: the
-        rows are height-for-width, so their height depends on the width the
-        window has (they wrap onto more lines when it is narrow), and the
-        answer is the sum of those heights plus a minimum for the picture.
-
-        Qt will not work this out on its own, because every control row has a
-        small minimum size -- one control per line is the worst case the
-        wrapping layout reports -- so a window smaller than its rows is within
-        Qt's rules and the rows are simply cut off by the bottom edge.  A
-        control nobody can see, with nothing to say it is there, is worse than
-        a window that will not shrink any further.
+        The settings are a sidebar, so folding them gives *width* to the
+        picture; what decides the height is the deck across the top, whose
+        rows wrap onto more lines when the main column gets narrower.  With
+        the sidebar open the main column is narrower, so the floor can be a
+        little taller; folded it is the old floor.  Qt cannot work this out on
+        its own because each wrapping row reports only the width of its widest
+        control as a minimum, so a window shorter than the rows is within its
+        rules and the bottom of the deck is simply clipped.
         """
-        if not hasattr(self, "settings_pane"):
+        if not hasattr(self, "main_col"):
             return
-        # Folded or not, the answer is the same sum over the rows that are
-        # actually on show, the settings pane being hidden rather than special:
-        # it is their height plus the picture's own minimum.  The fold used to
-        # be answered with the constant alone, which was true while the rows it
-        # left behind were short enough to fit inside it -- they are not any
-        # more, and a floor below what the rows need is a window that lays one
-        # row over another at the bottom edge.
-        lay = self.centralWidget().layout()
+        side = 0
+        if hasattr(self, "settings_pane") and not self.settings_pane.is_folded():
+            side = SIDE_WIDTH
+        width = max(200, max(self.width(), MIN_WIDTH) - side - 12)
+        lay = self.main_col.layout()
         margins = lay.contentsMargins()
         floor = (margins.top() + margins.bottom()
                  + lay.spacing() * max(0, lay.count() - 1))
-        width = max(self.width(), MIN_WIDTH)
         for i in range(lay.count()):
             wdg = lay.itemAt(i).widget()
             if wdg is None or wdg.isHidden():
@@ -2962,6 +3358,11 @@ class MainWindow(QMainWindow):
                 floor += wdg.heightForWidth(width)
             else:
                 floor += wdg.sizeHint().height()
+        # The root margins and spacing (header, body) are outside main_col.
+        root = self.centralWidget().layout()
+        rm = root.contentsMargins()
+        floor += (rm.top() + rm.bottom()
+                  + root.spacing() * max(0, root.count() - 1))
         floor = max(FOLDED_MIN_HEIGHT, int(floor))
         if floor != self.minimumHeight() or self.minimumWidth() != MIN_WIDTH:
             self.setMinimumSize(MIN_WIDTH, floor)
@@ -3302,6 +3703,7 @@ class MainWindow(QMainWindow):
         # The visible window is the sample rate divided by the zoom, so the
         # readout has to follow a rate change too.
         self._update_zoom_readout()
+        self._update_dial_info()
         if self.radio.opened:
             self._on_status_line("restarting at new rate…")
 
@@ -3327,6 +3729,7 @@ class MainWindow(QMainWindow):
         self._narrow = self._step == bands.NARROW_STEP_HZ
         self.spn_freq.narrow = self._narrow
         self.spn_freq.setSingleStep(0.0 if self._narrow else self._step / 1e6)
+        self._sync_step_buttons()
         self._remember_soon()
 
     def _tune(self, freq: float):
@@ -3441,6 +3844,7 @@ class MainWindow(QMainWindow):
     def _select_mode(self, key: str):
         for k, btn in self.mode_buttons.items():
             btn.setChecked(k == key)
+        self._update_dial_info()
         self._select_bw(MODE_BW.get(key, 2400.0))
         # The demodulator is never told "ft8" -- it is USB that is heard, with
         # the decode behind it -- but the *window* remembers the mode as FT8,
@@ -3463,6 +3867,7 @@ class MainWindow(QMainWindow):
 
     def _bw_changed(self):
         self._apply(filter_bw=float(self.cmb_bw.currentData()))
+        self._update_dial_info()
 
     def _volume_changed(self, v: int):
         if self.radio.audio is not None:
@@ -3506,6 +3911,8 @@ class MainWindow(QMainWindow):
         dbfs = (demod.passband_db
                 if demod is not None and self.radio.opened else -200.0)
         self.meter.feed(dbfs, dt)
+        if hasattr(self, "needle"):
+            self.needle.feed(dbfs, dt)
         reading = self.meter.reading_text()
         if reading != self._meter_text:
             self._meter_text = reading
@@ -3516,14 +3923,20 @@ class MainWindow(QMainWindow):
 
     def _smeter_ref_changed(self, v: float):
         self.meter.set_ref(float(v))
+        if hasattr(self, "needle"):
+            self.needle.set_ref(float(v))
         self._remember_soon()
 
     def _smeter_peak_changed(self, on: bool):
         self.meter.set_peak(bool(on))
+        if hasattr(self, "needle"):
+            self.needle.set_peak(bool(on))
         self._remember_soon()
 
     def _smeter_face_changed(self, *_):
         self.meter.set_face(str(self.cmb_sface.currentData()))
+        if hasattr(self, "needle"):
+            self.needle.set_face(str(self.cmb_sface.currentData()))
         self._remember_soon()
 
     def _wf_settings_changed(self, *_):
@@ -3594,6 +4007,8 @@ class MainWindow(QMainWindow):
         answer rather than the nearest neighbour's label.
         """
         bd = bands.find_band(freq)
+        for button_band, btn in getattr(self, "band_buttons", {}).items():
+            btn.setChecked(bd is not None and button_band == bd)
         if bd is None:
             self.lbl_band.setText("—")
             self.lbl_band.setToolTip("")
@@ -3602,6 +4017,16 @@ class MainWindow(QMainWindow):
         self.lbl_band.setToolTip(
             f"{bd.name}  {bd.low/1e6:g}-{bd.high/1e6:g} MHz, "
             f"{bd.mode.upper()}")
+
+    def _update_dial_info(self):
+        """The line under the frequency: mode, filter width and sample rate."""
+        if not hasattr(self, "lbl_dialinfo"):
+            return
+        mode = str(self.settings.mode).upper()
+        bw = float(self.cmb_bw.currentData() or self.settings.filter_bw)
+        rate = int(self.cmb_rate.currentData() or self.settings.sample_rate)
+        self.lbl_dialinfo.setText(
+            f"{mode}    BW {bw/1000:g} kHz    FS {rate/1000:g} kSPS")
 
     def _update_zoom_readout(self):
         """How much frequency is across the window, at the zoom in force.
