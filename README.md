@@ -437,10 +437,13 @@ different span and no longer mean what the colour scale says.
 
 The window opens at a size that fits the display, and its control rows wrap, so
 it can be shrunk or maximised on a screen that is narrower than the controls
-would otherwise demand. With the FT8 strip up the window needs 164 px more than
-without it — measured at 780 wide — and the decode list itself shortens from six
-rows to three (its minimum) when the window cannot be that tall, so the picture
-keeps the room it is promised.
+would otherwise demand. The floor is held inside the screen's work area — the
+frame included — so the window manager always honours a maximise request and a
+restored window never opens behind the panel. With the FT8 strip up the window
+needs 164 px more than without it — measured at 780 wide — and when it cannot
+be that tall the decode list shortens from six rows to three, or to one at the
+very shortest, and the picture takes what is left: the controls never overlap
+and the status bar stays on the screen.
 
 ## Command line
 

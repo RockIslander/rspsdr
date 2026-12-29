@@ -506,6 +506,23 @@ class CornerLayout(QLayout):
             return widget.heightForWidth(width)
         return widget.sizeHint().height()
 
+    def _keep_width(self, widget: QWidget, lo: int, hi: int,
+                    base_h: int) -> int:
+        """The narrowest width at which ``widget`` is as short as at ``hi``.
+
+        Height-for-width falls as the width grows, so the width at which a
+        wrapping row stops losing lines can be found by bisection.
+        """
+        if hi <= lo or self._height(widget, lo) <= base_h:
+            return lo
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            if self._height(widget, mid) <= base_h:
+                hi = mid
+            else:
+                lo = mid
+        return hi
+
     def _place(self, rect: QRect, dry: bool) -> int:
         m = self.contentsMargins()
         area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
@@ -533,23 +550,30 @@ class CornerLayout(QLayout):
         corner_w = corner_min_w
         corner_h = corner_min_h
         if side_by_side:
-            # The box grows with the column height and keeps the aspect of
-            # its minimum size; settle the two against each other, because a
-            # narrower column can wrap and become taller, which in turn asks
-            # for a wider box.
             shape = (corner_min_w / corner_min_h) if corner_min_h > 0 else 1.0
-            for _ in range(6):
-                col_w = max(column_min, area.width() - gap - corner_w)
-                col_h = self._height(column, col_w) if column is not None else 0
-                corner_h = max(corner_min_h, col_h)
-                new_w = max(corner_min_w, round(corner_h * shape))
-                new_w = min(new_w, area.width() - gap - column_min)
-                if new_w == corner_w:
-                    break
-                corner_w = new_w
+            # The box grows with the column height and keeps the aspect of
+            # its minimum size, but never so far that the controls have to
+            # wrap more than they already do: the controls keep the narrowest
+            # width at which they are as short as with the box at its
+            # smallest, and the box fills what is left.
+            col_at_min = max(column_min, area.width() - gap - corner_min_w)
+            base_h = (self._height(column, col_at_min)
+                      if column is not None else 0)
+            corner_h = max(corner_min_h, base_h)
+            want_w = max(corner_min_w, round(corner_h * shape))
+            corner_w = corner_min_w
+            if column is not None:
+                keep_w = self._keep_width(column, column_min, col_at_min,
+                                          base_h)
+                room = area.width() - gap - keep_w
+                corner_w = min(want_w, max(corner_min_w, room))
+                # ... and never wider than what leaves the column its own
+                # minimum width.
+                corner_w = min(corner_w, max(corner_min_w,
+                                             area.width() - gap - column_min))
             col_w = max(column_min, area.width() - gap - corner_w)
             col_h = self._height(column, col_w) if column is not None else 0
-            corner_h = max(corner_min_h, col_h)
+            corner_h = max(corner_h, col_h)
         else:
             col_h = self._height(column, area.width()) if column is not None else 0
         total_h = max(col_h, corner_h) if side_by_side else col_h
@@ -2370,7 +2394,8 @@ class MainWindow(QMainWindow):
         # The bar meter is still the strip immediately above the picture; the
         # needle meter in the card is a second view of the same reading, not a
         # replacement for it.
-        main_lay.addWidget(self._build_meter_row())
+        self.meter_row = self._build_meter_row()
+        main_lay.addWidget(self.meter_row)
 
         self.spectrum = SpectrumPlot()
         self.waterfall = WaterfallPlot()
@@ -2579,6 +2604,7 @@ class MainWindow(QMainWindow):
         """
         deck = QFrame()
         deck.setObjectName("topdeck")
+        self.deck = deck
         lay = QVBoxLayout(deck)
         lay.setContentsMargins(5, 5, 5, 4)
         lay.setSpacing(4)
@@ -3527,6 +3553,13 @@ class MainWindow(QMainWindow):
         its own because each wrapping row reports only the width of its widest
         control as a minimum, so a window shorter than the rows is within its
         rules and the bottom of the deck is simply clipped.
+
+        The floor is also held inside the screen's work area: a minimum
+        taller than that is a window the window manager will not maximise
+        and whose bottom sits behind the panel.  When everything cannot fit
+        at once the deck keeps its rows, the FT8 strip shrinks towards its
+        own minimum, and the picture takes what is left, because a shrunken
+        picture still draws while overlapping controls do not work.
         """
         if not hasattr(self, "main_col"):
             return
@@ -3541,29 +3574,129 @@ class MainWindow(QMainWindow):
             wdg = lay.itemAt(i).widget()
             if wdg is not None and not wdg.isHidden():
                 shown.append(wdg)   # a hidden FT8 strip takes no height
-        floor = (margins.top() + margins.bottom()
-                 + lay.spacing() * max(0, len(shown) - 1))
-        for wdg in shown:
-            if wdg is self.split:
-                floor += PLOT_MIN_HEIGHT
-            elif wdg.hasHeightForWidth():
-                floor += wdg.heightForWidth(width)
-            else:
-                floor += wdg.sizeHint().height()
+        gaps = lay.spacing() * max(0, len(shown) - 1)
         # The root margins and spacing (header, body) are outside main_col,
         # and so is the header itself and the status strip under the window.
         root = self.centralWidget().layout()
         rm = root.contentsMargins()
-        floor += (rm.top() + rm.bottom()
-                  + root.spacing() * max(0, root.count() - 1))
+        outer = (rm.top() + rm.bottom()
+                 + root.spacing() * max(0, root.count() - 1))
         head = root.itemAt(0).widget() if root.count() > 0 else None
         if head is not None and not head.isHidden():
-            floor += head.sizeHint().height()
+            outer += head.sizeHint().height()
         if hasattr(self, "status") and self.status is not None:
-            floor += self.status.sizeHint().height()
-        floor = max(FOLDED_MIN_HEIGHT, int(floor))
+            outer += self.status.sizeHint().height()
+
+        deck_h = 0
+        if hasattr(self, "deck") and not self.deck.isHidden():
+            deck_h = self.deck.heightForWidth(width) or self.deck.sizeHint().height()
+            if (self.deck.minimumHeight() != deck_h
+                    or self.deck.maximumHeight() != deck_h):
+                self.deck.setFixedHeight(deck_h)
+        meter_h = 0
+        if hasattr(self, "meter_row") and not self.meter_row.isHidden():
+            meter_h = self.meter_row.sizeHint().height()
+        ft8_vis = (hasattr(self, "ft8_panel")
+                   and not self.ft8_panel.isHidden())
+        ft8_nat = 0
+        if ft8_vis:
+            ft8_nat = (self.ft8_panel.heightForWidth(width)
+                       or self.ft8_panel.sizeHint().height())
+        picture = PLOT_MIN_HEIGHT if self.split in shown else 0
+        inner = margins.top() + margins.bottom()
+        content = (outer + inner + gaps + deck_h + meter_h + picture
+                   + (ft8_nat if ft8_vis else 0))
+        cap = self._screen_client_height()
+        tight = content > cap
+
+        if tight:
+            rest = cap - outer - inner - gaps - deck_h - meter_h
+            if ft8_vis:
+                cur_rows = max(1, (self.tbl_ft8.minimumHeight() - 24)
+                               // FT8_ROW_PX)
+                full_min = max(0, self.ft8_panel.minimumSizeHint().height())
+                full_min += (FT8_MIN_ROWS - cur_rows) * FT8_ROW_PX
+                # Too little left for the picture to be seen: the strip drops
+                # to one decode row before the picture disappears.
+                rows = 1 if rest - full_min < 100 else FT8_MIN_ROWS
+                if rows != cur_rows:
+                    self._ft8_min_rows(rows)
+                panel_min = full_min - (FT8_MIN_ROWS - rows) * FT8_ROW_PX
+                ft8_min = min(ft8_nat, max(0, panel_min))
+                keep = max(0, rest - picture)
+                f = min(ft8_nat, max(ft8_min, keep))
+                f = max(0, min(f, rest))
+                if f != self.ft8_panel.height():
+                    self.ft8_panel.setFixedHeight(f)
+                split_h = max(0, rest - f)
+            else:
+                split_h = max(0, rest)
+            # The picture can shrink below its usual floor when the window
+            # is short, but not quite to nothing: the spectrum is the tuning
+            # aid, so it keeps a little more of the split than the waterfall.
+            extra = max(0, self.split.minimumSizeHint().height()
+                        - self.spectrum.minimumHeight()
+                        - self.waterfall.minimumHeight())
+            room = max(0, split_h - extra)
+            if room >= SPECTRUM_MIN_H + WATERFALL_MIN_H:
+                spec_min, wf_min = SPECTRUM_MIN_H, WATERFALL_MIN_H
+            else:
+                spec_min = min(SPECTRUM_MIN_H,
+                               max(20, int(round(room * 0.4))))
+                wf_min = max(0, room - spec_min)
+            if self.spectrum.minimumHeight() != spec_min:
+                self.spectrum.setMinimumHeight(spec_min)
+            if self.waterfall.minimumHeight() != wf_min:
+                self.waterfall.setMinimumHeight(wf_min)
+            floor = max(FOLDED_MIN_HEIGHT, int(cap))
+        else:
+            floor = max(FOLDED_MIN_HEIGHT, int(content))
+            if ft8_vis:
+                self._ft8_min_rows(FT8_MIN_ROWS)
+                if self.ft8_panel.height() != ft8_nat:
+                    self.ft8_panel.setFixedHeight(ft8_nat)
+            if self.spectrum.minimumHeight() != SPECTRUM_MIN_H:
+                self.spectrum.setMinimumHeight(SPECTRUM_MIN_H)
+            if self.waterfall.minimumHeight() != WATERFALL_MIN_H:
+                self.waterfall.setMinimumHeight(WATERFALL_MIN_H)
         if floor != self.minimumHeight() or self.minimumWidth() != MIN_WIDTH:
             self.setMinimumSize(MIN_WIDTH, floor)
+
+    def _ft8_min_rows(self, rows: int) -> None:
+        """The smallest the decode list may be: three rows, or one."""
+        h = 24 + int(rows) * FT8_ROW_PX
+        if self.tbl_ft8.minimumHeight() != h:
+            self.tbl_ft8.setMinimumHeight(h)
+
+    @staticmethod
+    def _decor_allowance(decor: int = 0) -> int:
+        """How much of the work area a window's frame needs.
+
+        A title bar and borders sit outside the client area, and the window
+        manager counts them when it decides whether a window fits or can be
+        maximised.  Before the window is on screen its decorations are not
+        known, so a title bar's worth is set aside; the offscreen platform
+        frames nothing and needs none.
+        """
+        if QApplication.platformName() in ("offscreen", "minimal"):
+            return max(0, int(decor))
+        return max(40, int(decor))
+
+    def _screen_client_height(self) -> int:
+        """The tallest client height the screen's work area can hold.
+
+        The offscreen platform has no window manager and no work area to
+        fit inside, so there the rows keep their own floor.
+        """
+        if QApplication.platformName() in ("offscreen", "minimal"):
+            return 1_000_000
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return 1_000_000
+        decor = max(0, self.frameGeometry().height() - self.height())
+        avail = screen.availableGeometry().height()
+        return max(FOLDED_MIN_HEIGHT,
+                   avail - self._decor_allowance(decor))
 
     def resizeEvent(self, ev):                 # noqa: N802
         """A narrower window wraps its rows, so its floor is higher.
@@ -3666,7 +3799,9 @@ class MainWindow(QMainWindow):
             area = max((s.availableGeometry() for s in QApplication.screens()),
                        key=lambda r: r.width() * r.height(), default=None)
             if area is not None:
-                w, h = min(w, area.width()), min(h, area.height())
+                w = min(w, area.width())
+                h = min(h, max(FOLDED_MIN_HEIGHT,
+                               area.height() - self._decor_allowance()))
             self.resize(max(int(w), self.minimumWidth()),
                         max(int(h), self.minimumHeight()))
         if None in (x, y, w, h):
