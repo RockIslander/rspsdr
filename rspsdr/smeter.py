@@ -139,6 +139,9 @@ DIAL_START_DEG = -50.0
 DIAL_SPAN_DEG = 100.0
 PIVOT_DROP = 0.22                # how far below the window the pivot sits
 NEEDLE_TOP_FRAC = 0.06           # the arc's top clearance inside the glass
+# The size the face was drawn at, and the shape it keeps: the corner needle
+# grows past this to fill the space beside the controls, scaling its lettering
+# and strokes with its height.
 NEEDLE_WIDTH = 250
 NEEDLE_HEIGHT = 126
 

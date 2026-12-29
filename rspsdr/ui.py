@@ -438,13 +438,16 @@ class FlowLayout(QLayout):
 
 
 class CornerLayout(QLayout):
-    """A full-width control column with a fixed box in its top-right corner.
+    """A full-width control column with a box in its top-right corner.
 
     The box sits inside the column's own margins, aligned with its top and
-    right edges.  When the column becomes too narrow to hold both side by
-    side -- a small window, or the settings sidebar open at the narrowest
-    width -- the box is hidden rather than forcing the window wider or taller
-    than the screen allows.  The bar meter is still above the picture.
+    right edges, and fills that corner: it is as tall as the control column
+    beside it and keeps the shape of its own minimum size, so the controls
+    get the rest of the width.  When the column becomes too narrow to hold
+    both side by side -- a small window, or the settings sidebar open at the
+    narrowest width -- the box is hidden rather than forcing the window wider
+    or taller than the screen allows.  The bar meter is still above the
+    picture.
     """
 
     def __init__(self, parent=None, spelling: int = 6):
@@ -521,15 +524,34 @@ class CornerLayout(QLayout):
                                               area.width(), h))
             return h + m.top() + m.bottom()
 
-        corner_w = corner_item.sizeHint().width()
-        corner_h = corner_item.sizeHint().height()
+        corner_min_w = corner_item.minimumSize().width()
+        corner_min_h = corner_item.minimumSize().height()
         column_min = column_item.minimumSize().width() if column is not None else 0
-        side_by_side = area.width() >= column_min + gap + corner_w
+        side_by_side = area.width() >= column_min + gap + corner_min_w
+        col_w = area.width()
+        col_h = 0
+        corner_w = corner_min_w
+        corner_h = corner_min_h
         if side_by_side:
-            col_w = area.width() - gap - corner_w
+            # The box grows with the column height and keeps the aspect of
+            # its minimum size; settle the two against each other, because a
+            # narrower column can wrap and become taller, which in turn asks
+            # for a wider box.
+            shape = (corner_min_w / corner_min_h) if corner_min_h > 0 else 1.0
+            for _ in range(6):
+                col_w = max(column_min, area.width() - gap - corner_w)
+                col_h = self._height(column, col_w) if column is not None else 0
+                corner_h = max(corner_min_h, col_h)
+                new_w = max(corner_min_w, round(corner_h * shape))
+                new_w = min(new_w, area.width() - gap - column_min)
+                if new_w == corner_w:
+                    break
+                corner_w = new_w
+            col_w = max(column_min, area.width() - gap - corner_w)
+            col_h = self._height(column, col_w) if column is not None else 0
+            corner_h = max(corner_min_h, col_h)
         else:
-            col_w = area.width()
-        col_h = self._height(column, col_w) if column is not None else 0
+            col_h = self._height(column, area.width()) if column is not None else 0
         total_h = max(col_h, corner_h) if side_by_side else col_h
         if not dry:
             if corner.isVisible() != side_by_side:
@@ -1814,7 +1836,11 @@ class NeedleMeter(QWidget):
         self.peak_dbm = smeter.SCALE_LO_DBM
         self._cache_key: tuple | None = None
         self._face_cache: QPixmap | None = None
-        self.setFixedSize(smeter.NEEDLE_WIDTH, smeter.NEEDLE_HEIGHT)
+        # It grows to fill the corner the window gives it: the minimum is the
+        # size the face was drawn at, and every stroke scales from that.
+        self.setMinimumSize(smeter.NEEDLE_WIDTH, smeter.NEEDLE_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,
+                           QSizePolicy.Policy.Expanding)
         self.setToolTip(
             "Signal strength on the IARU scale: S9 is -73 dBm (50 uV into "
             "50 ohms), each S unit below it is 6 dB, and above it the steps "
@@ -1890,9 +1916,9 @@ class NeedleMeter(QWidget):
             p.end()
 
     @staticmethod
-    def _glass_path(w: float, h: float) -> QPainterPath:
+    def _glass_path(w: float, h: float, r: float = 7.0) -> QPainterPath:
         path = QPainterPath()
-        path.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), 7.0, 7.0)
+        path.addRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), r, r)
         return path
 
     def _ensure_cache(self, col: dict, w: float, h: float) -> None:
@@ -1906,44 +1932,45 @@ class NeedleMeter(QWidget):
         pm.setDevicePixelRatio(ratio)
         pm.fill(Qt.GlobalColor.transparent)
         q = QPainter(pm)
+        s = h / smeter.NEEDLE_HEIGHT
         try:
             q.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            glass = self._glass_path(w, h)
+            glass = self._glass_path(w, h, 7.0 * s)
             sheen = QLinearGradient(0.0, 0.0, 0.0, h)
             sheen.setColorAt(0.0, QColor(col["face2"]))
             sheen.setColorAt(0.55, QColor(col["face"]))
             sheen.setColorAt(1.0, QColor(col["face_lo"]))
             q.fillPath(glass, QBrush(sheen))
             bezel = QPen(QColor(col["bezel"]))
-            bezel.setWidthF(1.4)
+            bezel.setWidthF(1.4 * s)
             q.setPen(bezel)
             q.drawPath(glass)
 
             q.save()
             q.setClipPath(glass)
-            q.setFont(mono_font(7))
+            q.setFont(mono_font(self._type_pt(h)))
             for i, (_dbm, label, major) in enumerate(self.dial.marks):
                 angle = self.dial.mark_angle(i)
                 inner = smeter.needle_geometry(w, h, angle,
-                                               self._frac(6.0, h))
+                                               self._frac(6.0 * s, h))
                 outer = smeter.needle_geometry(w, h, angle, 1.0)
                 pen = QPen(QColor(col["major"] if major else col["minor"]))
-                pen.setWidthF(1.4 if major else 0.8)
+                pen.setWidthF((1.4 if major else 0.8) * s)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 q.setPen(pen)
                 q.drawLine(QPointF(outer[2], outer[3]),
                            QPointF(inner[2], inner[3]))
                 if label:
                     spot = smeter.needle_geometry(
-                        w, h, angle, self._frac(17.0, h))
+                        w, h, angle, self._frac(17.0 * s, h))
                     q.setPen(QPen(QColor(col["number"])))
-                    q.drawText(QRectF(spot[2] - 13.0, spot[3] - 5.0,
-                                      26.0, 11.0),
+                    q.drawText(QRectF(spot[2] - 13.0 * s, spot[3] - 5.5 * s,
+                                      26.0 * s, 11.0 * s),
                                int(Qt.AlignmentFlag.AlignCenter), label)
             q.restore()
 
-            q.setFont(mono_font(7))
-            band = QRectF(7.0, h - 15.0, w - 14.0, 11.0)
+            q.setFont(mono_font(self._type_pt(h)))
+            band = self._band(w, h, s)
             q.setPen(QPen(QColor(col["caption"])))
             q.drawText(band, int(Qt.AlignmentFlag.AlignLeft
                                 | Qt.AlignmentFlag.AlignVCenter), "S-METER")
@@ -1961,20 +1988,31 @@ class NeedleMeter(QWidget):
             p.drawPixmap(0, 0, self._face_cache)
 
         p.save()
-        p.setClipPath(self._glass_path(w, h))
+        s = h / smeter.NEEDLE_HEIGHT
+        p.setClipPath(self._glass_path(w, h, 7.0 * s))
         peak = self.peak_needle()
         if peak is not None:
-            self._paint_needle(p, peak, col["peak"], 1.5)
-        self._paint_needle(p, self.needle(), col["needle"], 1.8,
+            self._paint_needle(p, peak, col["peak"], 1.5 * s)
+        self._paint_needle(p, self.needle(), col["needle"], 1.8 * s,
                            col["needle_edge"])
         p.restore()
 
-        p.setFont(mono_font(7))
-        band = QRectF(7.0, h - 15.0, w - 14.0, 11.0)
+        p.setFont(mono_font(self._type_pt(h)))
+        band = self._band(w, h, s)
         p.setPen(QPen(QColor(col["number"])))
         p.drawText(band, int(Qt.AlignmentFlag.AlignRight
                             | Qt.AlignmentFlag.AlignVCenter),
                    self.reading_text())
+
+    @staticmethod
+    def _type_pt(h: float) -> int:
+        """The face's lettering at this height, on the base face's scale."""
+        return max(7, int(round(7.0 * h / smeter.NEEDLE_HEIGHT)))
+
+    @staticmethod
+    def _band(w: float, h: float, s: float) -> QRectF:
+        """The caption and reading strip along the foot of the face."""
+        return QRectF(7.0 * s, h - 15.0 * s, w - 14.0 * s, 11.0 * s)
 
     @staticmethod
     def _frac(short_by: float, h: float) -> float:
@@ -1988,7 +2026,7 @@ class NeedleMeter(QWidget):
         x1, y1, x2, y2 = line
         if edge is not None:
             outline = QPen(QColor(edge))
-            outline.setWidthF(width + 1.6)
+            outline.setWidthF(width * 1.9)
             outline.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(outline)
             p.drawLine(QPointF(x1, y1), QPointF(x2, y2))

@@ -181,7 +181,10 @@ controls the hand is on while listening.
 
 **The signal meters** — a bar across the row just above the picture and a large
 analogue needle in the top-right corner of the main card, inside the same inner
-margin as the frequency display and the rows under it. Both show the same
+margin as the frequency display and the rows under it. The needle fills that
+corner: it is as tall as the control column beside it and keeps its face's
+proportion, so its scale, lettering and strokes grow with it rather than
+leaving empty space around a fixed box. Both show the same
 number with the same scale, ballistics and calibration, so they never disagree.
 The bar runs the whole width of its row, with the scale printed across it — S1
 to S9 and then +20/+40/+60 dB — and the exact reading in figures at its
