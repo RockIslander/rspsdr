@@ -30,7 +30,7 @@ import json
 import os
 import tempfile
 
-from . import ft8
+from . import bands, ft8
 from .memory import config_dir
 from .radio import RECEIVER_MODES, Settings
 
@@ -61,8 +61,14 @@ RADIO_FIELDS: dict[str, tuple[str, tuple]] = {
     "rf_gain": ("int", (0, 63)),
     "tuner_bw": ("int", (0, 20_000_000)),
     "audio_agc": ("flag", ()),
+    "agc_speed": ("choice", ("slow", "medium", "fast")),
     "nr": ("flag", ()),
     "nr_level": ("number", (0.0, 100.0)),
+    "nb": ("flag", ()),
+    "nb_level": ("number", (0.0, 100.0)),
+    "notch": ("flag", ()),
+    "notch_hz": ("number", (100.0, 8000.0)),
+    "auto_notch": ("flag", ()),
     "volume": ("number", (0.0, 2.0)),
     "squelch_db": ("number", (-200.0, 0.0)),
     "n_fft": ("fft", (256, 1_048_576)),
@@ -187,6 +193,33 @@ class PrefsStore:
 
     def put(self, section: str, key: str, value) -> None:
         self.data.setdefault(section, {})[key] = value
+
+
+def read_band_stack(prefs: PrefsStore) -> dict:
+    """The remembered per-band tuning state, as far as it is usable.
+
+    Stored under ``ui/band_stack`` with the key :func:`bands.band_key` makes
+    for each band; every entry is checked the same way the radio settings
+    are, and a damaged or unknown entry is simply left out.  One bad band
+    costs that band its remembered frequency, not the whole stack.
+    """
+    raw = prefs.data.get("ui", {}).get("band_stack")
+    if not isinstance(raw, dict):
+        return {}
+    known = {bands.band_key(b) for b in bands.ALL_BANDS}
+    out: dict[str, dict] = {}
+    for key, entry in raw.items():
+        if key not in known or not isinstance(entry, dict):
+            continue
+        freq = read_value("number", entry.get("freq"),
+                          (10_000.0, 2_000_000_000.0))
+        mode = read_value("mode", entry.get("mode"))
+        bw = read_value("number", entry.get("bw"), (100.0, 20_000.0))
+        pitch = read_value("number", entry.get("pitch"), (200.0, 1500.0))
+        if None in (freq, mode, bw, pitch):
+            continue
+        out[key] = {"freq": freq, "mode": mode, "bw": bw, "pitch": pitch}
+    return out
 
 
 def settings_from(prefs: PrefsStore, base: Settings | None = None) -> Settings:

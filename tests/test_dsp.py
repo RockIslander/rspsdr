@@ -15,7 +15,8 @@ from scipy.signal import resample_poly
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rspsdr.dsp import (  # noqa: E402
-    AUDIO_RATE, Demodulator, Downconverter, NoiseReducer, plan_chain, to_int16,
+    AUDIO_RATE, AudioAGC, AutoNotch, Demodulator, Downconverter, NoiseBlanker,
+    NoiseReducer, NotchFilter, plan_chain, to_int16,
 )
 
 RSP1_RATES = [62500, 96000, 125000, 192000, 250000, 384000, 500000, 768000,
@@ -347,6 +348,163 @@ print(f"        cost {cost * 1000:.1f} ms per second of audio "
       f"= {cost * 100:.1f}% of one core")
 check("noise reduction fits inside the realtime budget", cost < 0.15,
       f"{cost * 100:.1f}% of a core")
+
+print("\n== manual notch ==")
+
+notch_t = np.arange(AUDIO_RATE) / AUDIO_RATE
+
+
+def sine(freq, amp=0.4):
+    return (amp * np.sin(2 * math.pi * freq * notch_t)).astype(np.float32)
+
+
+whistle = sine(1000.0)
+check("a notch switched off is an exact pass-through",
+      NotchFilter(freq=1000.0)(whistle) is whistle)
+nf = NotchFilter(freq=1000.0, enabled=True)
+cut = nf(whistle)
+check("the notch removes a tone on its frequency",
+      rms(cut[-24000:]) < 0.01 * rms(whistle[-24000:]),
+      f"{20 * math.log10(rms(cut[-24000:]) / rms(whistle[-24000:]) + 1e-30):.1f} dB")
+near = sine(700.0)
+kept = NotchFilter(freq=1000.0, enabled=True)(near)
+check("a tone well clear of the notch is left alone",
+      abs(20 * math.log10(rms(kept[-24000:]) / rms(near[-24000:])) + 0.0) < 0.3,
+      f"{20 * math.log10(rms(kept[-24000:]) / rms(near[-24000:])):+.2f} dB")
+# Block-stateful: feeding the same stream in 40 ms blocks must be bit-for-bit
+# the same as one call, or the filter clicks at every block edge.
+nf1 = NotchFilter(freq=1000.0, enabled=True)
+nf2 = NotchFilter(freq=1000.0, enabled=True)
+one = nf1(whistle)
+blocks = np.concatenate([nf2(whistle[i:i + 1920])
+                         for i in range(0, whistle.size, 1920)])
+check("the notch is continuous across blocks",
+      one.size == blocks.size and float(np.max(np.abs(one - blocks))) < 1e-6,
+      f"max difference {float(np.max(np.abs(one - blocks))):.2e}")
+# Retuning moves the notch, and it must not keep rejecting the old tone.
+nf3 = NotchFilter(freq=700.0, enabled=True)
+check("retuning the notch moves it to the new frequency",
+      rms(nf3(near)[-24000:]) < 0.01 * rms(near[-24000:]))
+
+print("\n== auto notch ==")
+
+rng_an = np.random.default_rng(11)
+noise = rng_an.standard_normal(AUDIO_RATE).astype(np.float32)
+steady = (0.3 * np.sin(2 * math.pi * 1000 * notch_t) + 0.05 * noise
+          ).astype(np.float32)
+check("auto notch switched off is an exact pass-through",
+      AutoNotch()(steady) is steady)
+an = AutoNotch(enabled=True)
+out = np.concatenate([an(steady[i:i + 1920])
+                      for i in range(0, steady.size, 1920)])
+check("auto notch finds a steady tone and locks a notch on it",
+      an.on and an.locked_hz is not None and abs(an.locked_hz - 1000.0) <= 8.0,
+      f"locked at {an.locked_hz} Hz, on {an.on}")
+check("... and takes the tone out, leaving the noise behind",
+      rms(out[-24000:]) < 0.4 * rms(steady[-24000:]),
+      f"{20 * math.log10(rms(out[-24000:]) / rms(steady[-24000:]) + 1e-30):.1f} dB")
+# Broadband noise alone must never engage it: the output stays the input.
+nb_an = AutoNotch(enabled=True)
+pure_noise = (0.2 * noise).astype(np.float32)
+noise_out = np.concatenate([nb_an(pure_noise[i:i + 1920])
+                            for i in range(0, pure_noise.size, 1920)])
+check("auto notch leaves broadband noise alone",
+      not nb_an.on and float(np.max(np.abs(noise_out - pure_noise))) == 0.0,
+      f"on {nb_an.on}")
+# A 60 ms burst of tone is not steady: four frames of the same bin are needed.
+blip = (0.3 * np.sin(2 * math.pi * 1500 * notch_t)).astype(np.float32)
+blip[2880:] = 0.0
+an_t = AutoNotch(enabled=True)
+for i in range(0, AUDIO_RATE, 1920):
+    an_t(blip[i:i + 1920])
+check("a short burst of tone does not pull the auto notch",
+      not an_t.on and an_t.locked_hz is None,
+      f"on {an_t.on}, locked {an_t.locked_hz}")
+# The tone stops: after the release frames the notch lets go again.
+an_r = AutoNotch(enabled=True)
+for i in range(0, 12 * 1920, 1920):
+    an_r(steady[i:i + 1920])
+locked = an_r.on
+for i in range(0, 30 * 1920, 1920):
+    an_r(pure_noise[(i // 1920) % 48000:(i // 1920) % 48000 + 1920])
+check("the auto notch releases when the tone stops",
+      locked and not an_r.on and an_r.locked_hz is None,
+      f"locked {locked}, on {an_r.on}")
+
+print("\n== noise blanker ==")
+
+click_t = (0.25 * np.sin(2 * math.pi * 400 * notch_t)).astype(np.float32)
+clicky = click_t.copy()
+click_at = np.arange(480, AUDIO_RATE, 4800)
+clicky[click_at] = 1.6
+check("the blanker switched off is an exact pass-through",
+      NoiseBlanker()(clicky) is clicky)
+nb = NoiseBlanker(level=50.0, enabled=True)
+cleaned = np.concatenate([nb(clicky[i:i + 1920])
+                          for i in range(0, clicky.size, 1920)])
+check("the blanker removes the clicks",
+      float(np.max(np.abs(cleaned - click_t))) < 0.02,
+      f"largest error from the clean tone "
+      f"{float(np.max(np.abs(cleaned - click_t))):.4f} "
+      f"(clicks were 1.6)")
+check("... and leaves a clean tone exactly untouched",
+      np.array_equal(NoiseBlanker(level=50.0, enabled=True)(click_t), click_t))
+# The level knob sets how weak a pulse counts: a spike of 0.9 on a 0.25 tone
+# is clear of the aggressive threshold and under the gentle one.
+soft = click_t.copy()
+soft[click_at] = 0.9
+gentle = NoiseBlanker(level=0.0, enabled=True)(soft)
+aggressive = NoiseBlanker(level=100.0, enabled=True)(soft)
+check("the blanker level trades click rejection against gentleness",
+      float(np.max(np.abs(gentle - soft))) == 0.0
+      and float(np.max(np.abs(aggressive - click_t))) < 0.02,
+      f"gentle left the spike at {float(np.max(np.abs(gentle - click_t))):.3f}, "
+      f"aggressive cut it to {float(np.max(np.abs(aggressive - click_t))):.3f}")
+
+print("\n== adjustable AGC ==")
+
+speeds = AudioAGC.SPEEDS
+check("the AGC offers slow, medium and fast",
+      set(speeds) == {"slow", "medium", "fast"}
+      and speeds["fast"][2] < speeds["medium"][2] < speeds["slow"][2],
+      ", ".join(f"{k} gain tau {v[2]:.2f} s" for k, v in speeds.items()))
+agc_bad = AudioAGC(speed="warp")
+check("an unknown AGC speed falls back to medium", agc_bad.speed == "medium")
+quiet_short = (0.01 * np.sin(2 * math.pi * 1000 * notch_t))
+levels = {}
+for name in ("slow", "medium", "fast"):
+    a = AudioAGC(rate=AUDIO_RATE, speed=name)
+    chunk = quiet_short[:int(0.15 * AUDIO_RATE)].astype(np.float32)
+    y = np.concatenate([a(chunk[i:i + 1920])
+                        for i in range(0, chunk.size, 1920)])
+    levels[name] = rms(y[-4800:])
+check("a faster AGC lifts a quiet signal faster than a slower one",
+      levels["fast"] > levels["medium"] > levels["slow"],
+      f"after 150 ms: slow {levels['slow']:.4f}, medium "
+      f"{levels['medium']:.4f}, fast {levels['fast']:.4f}")
+
+print("\n== cleanup wiring ==")
+plain_d = Demodulator("usb", bw=2400, agc=False)
+check("cleanup stages are off by default",
+      not plain_d.nb.enabled and not plain_d.notch.enabled
+      and not plain_d.auto_notch.enabled and plain_d.agc.speed == "medium")
+fitted = Demodulator("usb", bw=2400, agc=False, nb=True, notch=True,
+                     notch_hz=1000.0, auto_notch=True, agc_speed="slow")
+check("the demodulator takes the blanker, notches and AGC speed",
+      fitted.nb.enabled and fitted.notch.enabled
+      and fitted.auto_notch.enabled and fitted.agc.speed == "slow"
+      and abs(fitted.notch.freq - 1000.0) < 1e-9)
+# A 1 kHz audio tone through USB: with the manual notch on 1 kHz the steady
+# output must be far quieter than with it off.
+bb_tone = (0.4 * np.exp(2j * math.pi * 1000 * notch_t)).astype(np.complex64)
+plain_usb = Demodulator("usb", bw=2400, agc=False)
+notched_usb = Demodulator("usb", bw=2400, agc=False, notch=True,
+                          notch_hz=1000.0)
+y_plain = plain_usb(bb_tone)
+y_notch = notched_usb(bb_tone)
+check("the manual notch in the demodulator cuts a 1 kHz heterodyne",
+      rms(y_notch[-24000:]) < 0.01 * rms(y_plain[-24000:]),
+      f"{20 * math.log10(rms(y_notch[-24000:]) / rms(y_plain[-24000:]) + 1e-30):.1f} dB")
 
 print("\n== audio conversion ==")
 sig = np.array([0.0, 1.0, -1.0, 2.0, -2.0], np.float32)

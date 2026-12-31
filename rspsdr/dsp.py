@@ -3,7 +3,8 @@
 Signal chain
 ------------
     IQ @ Fs  ->  DDC (mix + cascaded resample)  ->  complex @ 48 kHz
-             ->  mode filter  ->  demodulator  ->  real audio @ 48 kHz
+             ->  mode filter  ->  demodulator  ->  noise blanker -> notches
+             ->  noise reduction -> audio AGC  ->  real audio @ 48 kHz
 
 Everything here is *stateful*: the classes are fed consecutive blocks of
 samples and produce a continuous output stream with no block-boundary clicks.
@@ -294,19 +295,45 @@ class AudioAGC:
     AGC behaves identically whether it is called with 40 ms or 5 ms of audio.
     (Getting this wrong is a classic trap: per-sample coefficients applied
     once per block give a time constant hundreds of times too long.)
+
+    Three speeds are offered -- slow, medium and fast -- changing how quickly
+    the gain follows a fading signal, not how loud it ends up: the target is
+    the same for all three.  Medium holds the time constants this class has
+    always used, so a window that never touches the control sounds as it did.
     """
 
-    def __init__(self, rate=AUDIO_RATE, target=0.15, attack_s=0.005,
-                 decay_s=0.4, gain_tau_s=0.08, max_gain=1000.0, enabled=True):
+    SPEEDS = {
+        # name: (attack_s, decay_s, gain_tau_s)
+        "fast": (0.005, 0.12, 0.03),
+        "medium": (0.005, 0.4, 0.08),
+        "slow": (0.010, 1.5, 0.25),
+    }
+
+    def __init__(self, rate=AUDIO_RATE, target=0.15, attack_s=None,
+                 decay_s=None, gain_tau_s=None, max_gain=1000.0,
+                 enabled=True, speed="medium"):
         self.enabled = enabled
         self.rate = float(rate)
         self.target = float(target)
-        self.attack_s = float(attack_s)
-        self.decay_s = float(decay_s)
-        self.gain_tau_s = float(gain_tau_s)
         self.max_gain = float(max_gain)
+        self.set_speed(speed)
+        if attack_s is not None:
+            self.attack_s = float(attack_s)
+        if decay_s is not None:
+            self.decay_s = float(decay_s)
+        if gain_tau_s is not None:
+            self.gain_tau_s = float(gain_tau_s)
         self.env = 0.0
         self.gain = 1.0
+
+    def set_speed(self, speed) -> str:
+        """Choose time constants by name; an unknown name falls back to medium."""
+        key = str(speed).lower()
+        if key not in self.SPEEDS:
+            key = "medium"
+        self.speed = key
+        self.attack_s, self.decay_s, self.gain_tau_s = self.SPEEDS[key]
+        return key
 
     def __call__(self, x):
         if not self.enabled or x.size == 0:
@@ -329,6 +356,257 @@ class AudioAGC:
             self.gain *= 0.95 / over
             y = x * self.gain
         return y
+
+
+# ------------------------------------------------------- audio cleanup
+
+
+class _NotchBiquad:
+    """One second-order notch biquad, stateful across blocks.
+
+    Not a filter of its own with an on/off switch -- the classes below use it
+    and decide whether to call it -- so that a disabled notch is an exact
+    pass-through and a moving notch can rebuild its coefficients in one place.
+    """
+
+    def __init__(self, rate=AUDIO_RATE, q=30.0):
+        self.rate = float(rate)
+        self.q = float(q)
+        self.freq = 0.0
+        self.b = np.array([1.0, 0.0, 0.0])
+        self.a = np.array([1.0, 0.0, 0.0])
+        self._zi = np.zeros(2)
+
+    def set_freq(self, freq) -> bool:
+        """Retune the notch.  Returns True when the coefficients changed."""
+        f = min(max(float(freq), 20.0), 0.45 * self.rate)
+        if self.freq and abs(f - self.freq) <= 1e-6 * max(f, 1.0):
+            return False
+        self.freq = f
+        w0 = 2.0 * math.pi * f / self.rate
+        alpha = math.sin(w0) / (2.0 * self.q)
+        a0 = 1.0 + alpha
+        self.b = np.array([1.0, -2.0 * math.cos(w0), 1.0]) / a0
+        self.a = np.array([a0, -2.0 * math.cos(w0), 1.0 - alpha]) / a0
+        self._zi = np.zeros(2)
+        return True
+
+    def reset(self) -> None:
+        self._zi = np.zeros(2)
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        y, self._zi = lfilter(self.b, self.a, x, zi=self._zi)
+        return y.astype(np.float32, copy=False)
+
+
+class NotchFilter:
+    """Manual audio notch: removes one steady tone at a chosen frequency.
+
+    A heterodyne whistle sits at a fixed audio pitch, and a narrow biquad
+    notch -- 30 dB down or more over a few tens of hertz at Q 30 -- takes it
+    out while leaving the rest of the passband alone.  Switched off it is an
+    exact pass-through, and it resets its state while off so that switching
+    it back on cannot ring with whatever was in the filter minutes ago.
+    """
+
+    def __init__(self, freq=1000.0, q=30.0, rate=AUDIO_RATE, enabled=False):
+        self.enabled = bool(enabled)
+        self._bq = _NotchBiquad(rate, q)
+        self._bq.set_freq(freq)
+
+    @property
+    def freq(self) -> float:
+        return self._bq.freq
+
+    def set_freq(self, freq) -> None:
+        self._bq.set_freq(freq)
+
+    def reset(self) -> None:
+        self._bq.reset()
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        if not self.enabled or x.size == 0:
+            if self._bq.freq:
+                self._bq.reset()
+            return x
+        return self._bq(np.asarray(x, dtype=np.float32))
+
+
+class AutoNotch:
+    """Finds a steady audio tone and puts a narrow notch on it.
+
+    Every block is examined with a Hann-windowed transform (2048 points at
+    48 kHz, 23 Hz to a bin).  A peak is only believed when it stands 12 dB
+    above the median bin of the band -- which no noise alone reaches for long
+    -- and only after it has stayed in the same place for four frames, so
+    speech and keyed CW do not pull the notch around.  The notched frequency
+    is interpolated between bins, so a whistle between two bins is still
+    caught; once the tone goes the notch is released after eight frames.
+
+    Detection runs on the unfiltered input, so the notch cannot hide the very
+    tone it is tracking.  With nothing steady in the passband the output is
+    the input, untouched.
+    """
+
+    FFT = 2048
+    LO_HZ = 250.0
+    HI_HZ = 5000.0
+    HOLD_FRAMES = 4
+    RELEASE_FRAMES = 8
+    THRESHOLD_DB = 12.0
+    Q = 30.0
+
+    def __init__(self, rate=AUDIO_RATE, enabled=False):
+        self.rate = float(rate)
+        self.enabled = bool(enabled)
+        self._bq = _NotchBiquad(rate, self.Q)
+        self.window = np.hanning(self.FFT)
+        bins = np.fft.rfftfreq(self.FFT, 1.0 / self.rate)
+        self._lo = int(np.searchsorted(bins, self.LO_HZ))
+        self._hi = int(np.searchsorted(bins, self.HI_HZ))
+        self._hist = np.zeros(0, dtype=np.float32)
+        self.on = False
+        self.locked_hz: float | None = None
+        self._cand: float | None = None
+        self._count = 0
+        self._miss = 0
+
+    def reset(self) -> None:
+        self._bq.reset()
+        self._hist = np.zeros(0, dtype=np.float32)
+        self.on = False
+        self.locked_hz = None
+        self._cand = None
+        self._count = 0
+        self._miss = 0
+
+    def _detect(self, x: np.ndarray):
+        """Feed one block in; return the strongest candidate tone, or None."""
+        if self._hist.size:
+            hist = np.concatenate((self._hist, x))
+        else:
+            hist = x
+        if hist.size > self.FFT:
+            hist = hist[-self.FFT:]
+        self._hist = hist
+        if hist.size < self.FFT:
+            return None
+        power = np.abs(np.fft.rfft(hist * self.window)) ** 2
+        band = power[self._lo:self._hi]
+        if band.size < 8:
+            return None
+        k = int(np.argmax(band)) + self._lo
+        med = float(np.median(band)) + 1e-30
+        if 10.0 * math.log10(float(power[k]) / med + 1e-30) < self.THRESHOLD_DB:
+            return None
+        delta = 0.0
+        if self._lo < k < self._hi - 1 and power[k - 1] > 0 and power[k + 1] > 0:
+            a, b, c = (math.log(float(power[k - 1])),
+                       math.log(float(power[k])),
+                       math.log(float(power[k + 1])))
+            denom = a - 2.0 * b + c
+            if abs(denom) > 1e-12:
+                delta = max(-0.5, min(0.5, 0.5 * (a - c) / denom))
+        return (k + delta) * self.rate / self.FFT
+
+    def _release(self) -> None:
+        self.on = False
+        self.locked_hz = None
+        self._bq.reset()
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=np.float32)
+        if not self.enabled or x.size == 0:
+            if self.on or self._hist.size or self._cand is not None:
+                self.reset()
+            return x
+        cand = self._detect(x)
+        if cand is None:
+            self._count = 0
+            self._cand = None
+            if self.on:
+                self._miss += 1
+                if self._miss >= self.RELEASE_FRAMES:
+                    self._release()
+        else:
+            tolerance = max(1.5 * self.rate / self.FFT, 0.02 * cand)
+            if self._cand is not None and abs(cand - self._cand) <= tolerance:
+                self._count += 1
+            else:
+                self._count = 1
+            self._cand = cand
+            self._miss = 0
+            if self.on:
+                if self.locked_hz is None or abs(cand - self.locked_hz) > 0.01 * cand:
+                    self.locked_hz = round(cand, 1)
+                    self._bq.set_freq(cand)
+            elif self._count >= self.HOLD_FRAMES:
+                self.locked_hz = round(cand, 1)
+                self._bq.set_freq(cand)
+                self.on = True
+        if self.on:
+            return self._bq(x)
+        return x
+
+
+class NoiseBlanker:
+    """Hides short clicks and impulse noise in the demodulated audio.
+
+    An impulse is a sample far above the local robust deviation (the median
+    absolute value times 1.4826), blanked together with a fraction of a
+    millisecond either side and replaced by a straight line between the clean
+    samples around it.  The level knob moves the threshold from eight times
+    the deviation (only gross spikes) down to two (the most aggressive), so
+    an operator can trade click rejection against the risk of chipping a
+    weak signal.  A steady tone never crosses the threshold -- its median
+    deviation is near its own amplitude -- so clean audio comes through
+    untouched, exactly.
+    """
+
+    PAD_S = 0.0002
+
+    def __init__(self, rate=AUDIO_RATE, level=50.0, enabled=False):
+        self.rate = float(rate)
+        self.level = float(level)
+        self.enabled = bool(enabled)
+        self._pad = max(1, int(round(self.PAD_S * self.rate)))
+        self._tail = np.zeros(0, dtype=np.float32)
+
+    @property
+    def threshold_sigma(self) -> float:
+        s = min(max(self.level, 0.0), 100.0) / 100.0
+        return 8.0 - 6.0 * s
+
+    def reset(self) -> None:
+        self._tail = np.zeros(0, dtype=np.float32)
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=np.float32)
+        if not self.enabled or x.size == 0:
+            if self._tail.size:
+                self.reset()
+            return x
+        tail_len = self._pad + 2
+        if self._tail.size != tail_len:
+            self._tail = np.zeros(tail_len, dtype=np.float32)
+        buf = np.concatenate((self._tail, x))
+        a = np.abs(buf)
+        sigma = 1.4826 * float(np.median(a))
+        thr = self.threshold_sigma * max(sigma, 1e-5)
+        hits = a > thr
+        out = buf
+        if np.any(hits):
+            k = 2 * self._pad + 1
+            widen = np.convolve(hits.astype(np.int32), np.ones(k, np.int32),
+                                mode="same") > 0
+            clean = np.flatnonzero(~widen)
+            if clean.size == 0:
+                out = np.zeros_like(buf)
+            else:
+                out = buf.copy()
+                out[widen] = np.interp(np.flatnonzero(widen), clean, buf[clean])
+        self._tail = buf[-tail_len:].copy()
+        return out[tail_len:].astype(np.float32, copy=False)
 
 
 # ------------------------------------------------------------ noise reduction
@@ -477,13 +755,18 @@ class Demodulator:
     """Complex baseband @ 48 kHz -> real audio @ 48 kHz."""
 
     def __init__(self, mode="usb", bw=2400.0, pitch=700.0, agc=True,
-                 rate=AUDIO_RATE, squelch_db=-999.0, nr=False, nr_level=0.5):
+                 rate=AUDIO_RATE, squelch_db=-999.0, nr=False, nr_level=0.5,
+                 agc_speed="medium", notch=False, notch_hz=1000.0,
+                 auto_notch=False, nb=False, nb_level=50.0):
         self.rate = rate
         self.pitch = float(pitch)
         self.mode = mode.lower()
         self.bw = float(bw)
-        self.agc = AudioAGC(rate=rate, enabled=agc)
+        self.agc = AudioAGC(rate=rate, enabled=agc, speed=agc_speed)
         self.nr = NoiseReducer(rate=rate, strength=nr_level, enabled=nr)
+        self.nb = NoiseBlanker(rate=rate, level=nb_level, enabled=nb)
+        self.notch = NotchFilter(freq=notch_hz, rate=rate, enabled=notch)
+        self.auto_notch = AutoNotch(rate=rate, enabled=auto_notch)
         self.dc = None
         self.squelch_db = float(squelch_db)
         self.signal_db = -200.0
@@ -597,6 +880,14 @@ class Demodulator:
         else:  # usb / cw -- the filter already returns real audio
             y = self.dc(self._passband(x))
 
+        # Impulse noise goes first -- a click seen by the auto notch would
+        # pull its detector off a steady tone -- then the notches, then the
+        # denoiser, whose noise-floor estimate wants neither a click nor a
+        # whistle in the frame.  Each stage returns its input untouched when
+        # switched off, and resets itself while off.
+        y = self.nb(y)
+        y = self.auto_notch(y)
+        y = self.notch(y)
         # Denoise *before* the AGC: a frequency-domain floor estimate only works
         # on a signal whose level is not being rescaled underneath it.
         if self.nr.enabled:

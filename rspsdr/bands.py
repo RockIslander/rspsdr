@@ -272,6 +272,17 @@ def find_band(freq: float) -> Band | None:
     return None
 
 
+def band_key(band: Band) -> str:
+    """A stable key for one band in the band-stack memory.
+
+    The name alone is not unique -- 60m is both an amateur band and a
+    shortwave broadcast band, and the VHF plan has two Government blocks --
+    so the lower edge goes into the key with it, and a saved stack can only
+    be matched against the band it was really used on.
+    """
+    return f"{band.name}:{int(band.low)}"
+
+
 def format_hz(freq: float, decimals: int = 3) -> str:
     """14_070_000 -> '14.070.000' (kHz groups) -- the usual dial readout."""
     hz = int(round(freq))

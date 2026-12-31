@@ -6,7 +6,7 @@ The claim is that a listener sets the receiver up once.  So the checks here are
 about a *second run*: whether every control comes back to where it was left,
 whether a hand-edited or half-written file costs one setting or the program,
 whether the command line still overrides the file where it was typed, and
-whether the three settings FT8 borrows while it listens are put back rather than
+whether the six settings FT8 borrows while it listens are put back rather than
 quietly written down as the new normal.
 
 The last section opens the real window -- offscreen, with the device left
@@ -294,6 +294,12 @@ win.chk_aagc.setChecked(True)
 win.chk_nr.setChecked(True)
 win.sld_nr.setValue(70)
 win.spn_sq.setValue(-90.0)
+win.chk_nb.setChecked(True)
+win.sld_nb.setValue(70)
+win.chk_notch.setChecked(True)
+win.spn_notch.setValue(1450.0)
+win.chk_anotch.setChecked(True)
+win.cmb_agc_speed.setCurrentIndex(win.cmb_agc_speed.findData("fast"))
 win.chk_agc.setChecked(True)
 win.sld_if.setValue(33)
 win.cmb_rf.setCurrentIndex(win.cmb_rf.findData(2))
@@ -355,6 +361,11 @@ check("FT8 turns off what would subtract from the signal",
       and win.spn_sq.value() == ui_mod.FT8_SQUELCH_DB,
       f"NR {win.chk_nr.isChecked()}, AGC {win.chk_aagc.isChecked()}, "
       f"squelch {win.spn_sq.value():g} dB")
+check("... and the blanker and both notches too",
+      not win.chk_nb.isChecked() and not win.chk_notch.isChecked()
+      and not win.chk_anotch.isChecked(),
+      f"blanker {win.chk_nb.isChecked()}, notch {win.chk_notch.isChecked()}, "
+      f"auto {win.chk_anotch.isChecked()}")
 check("... and the strip and the decoder come up with it",
       not win.ft8_panel.isHidden() and win.spotter.armed)
 
@@ -373,6 +384,13 @@ check("closing while in FT8 writes down the *listening* settings it borrowed",
       radio["nr"] is True and radio["audio_agc"] is True
       and radio["squelch_db"] == -90.0,
       f"nr {radio['nr']}, agc {radio['audio_agc']}, squelch {radio['squelch_db']}")
+check("... including the blanker, notches and AGC speed",
+      radio["nb"] is True and radio["nb_level"] == 70.0
+      and radio["notch"] is True and radio["notch_hz"] == 1450.0
+      and radio["auto_notch"] is True and radio["agc_speed"] == "fast",
+      json.dumps({k: radio[k] for k in ("nb", "nb_level", "notch",
+                                        "notch_hz", "auto_notch",
+                                        "agc_speed")}))
 check("the tuning and the receiver settings are all in the file",
       (radio["sample_rate"], radio["tuned_freq"], radio["center_freq"],
        radio["if_gain"], radio["rf_gain"], radio["tuner_bw"], radio["n_fft"],
@@ -426,6 +444,9 @@ restored = [
     ("the CW pitch", reopened.spn_pitch.value(), 620.0),
     ("the volume", reopened.sld_vol.value(), 35),
     ("the NR strength", reopened.sld_nr.value(), 70),
+    ("the AGC speed", reopened.cmb_agc_speed.currentData(), "fast"),
+    ("the blanker level", reopened.sld_nb.value(), 70),
+    ("the notch frequency", reopened.spn_notch.value(), 1450.0),
     ("RF AGC", reopened.chk_agc.isChecked(), True),
     ("the IF gain", reopened.sld_if.value(), 33),
     ("the RF gain", reopened.cmb_rf.currentData(), 2),
@@ -525,6 +546,12 @@ check("leaving FT8 puts the listening settings back",
       f"agc {reopened.chk_aagc.isChecked()}, squelch {reopened.spn_sq.value():g} dB")
 check("... but a setting the user changed while in the mode stays theirs",
       reopened.chk_nr.isChecked())
+check("... and the blanker and both notches come back switched on",
+      reopened.chk_nb.isChecked() and reopened.chk_notch.isChecked()
+      and reopened.chk_anotch.isChecked()
+      and reopened.sld_nb.isEnabled() and reopened.spn_notch.isEnabled(),
+      f"blanker {reopened.chk_nb.isChecked()}, notch "
+      f"{reopened.chk_notch.isChecked()}, auto {reopened.chk_anotch.isChecked()}")
 reopened.close()
 
 final = json.load(open(dpath))["radio"]
@@ -640,6 +667,149 @@ check("a window that was left normal does not come back maximised",
       and (plain_w.width(), plain_w.height()) == (790, screen_px),
       f"maximised={plain_w.isMaximized()} {plain_w.width()}x{plain_w.height()}")
 plain_w.close()
+
+# --- the A/B tuning registers ------------------------------------------
+# Two registers, each holding a frequency and the settings that suit it; A
+# and B switch between them, the swap button exchanges them, and both come
+# back the next time the window opens.
+reg_path = tmp_path("registers.json")
+reg = window(Settings(), store=prefs.PrefsStore(reg_path))
+check("register A is active when a fresh window opens",
+      reg._vfo_active == "A" and reg.btn_vfo_a.isChecked()
+      and not reg.btn_vfo_b.isChecked())
+reg.spn_freq.setValue(14.250)
+reg._select_mode("usb")
+reg.cmb_bw.setCurrentIndex(reg.cmb_bw.findData(1800.0))
+reg.spn_pitch.setValue(620.0)
+reg.btn_vfo_b.click()
+check("pressing B recalls register B -- the opening frequency and mode",
+      reg._vfo_active == "B" and reg.btn_vfo_b.isChecked()
+      and abs(reg.settings.tuned_freq - 7_100_000) < 1.0
+      and reg.settings.mode == "lsb" and reg.settings.filter_bw == 2400.0,
+      f"VFO {reg._vfo_active} at {reg.settings.tuned_freq/1e6:.3f} MHz "
+      f"{reg.settings.mode} {reg.settings.filter_bw:.0f} Hz")
+reg.spn_freq.setValue(7.200)
+reg.btn_vfo_a.click()
+check("pressing A comes back to what register A held",
+      reg._vfo_active == "A" and reg.btn_vfo_a.isChecked()
+      and abs(reg.settings.tuned_freq - 14_250_000) < 1.0
+      and reg.settings.mode == "usb" and reg.settings.filter_bw == 1800.0
+      and abs(reg.settings.cw_pitch - 620.0) < 1e-9,
+      f"{reg.settings.tuned_freq/1e6:.3f} MHz {reg.settings.mode} "
+      f"{reg.settings.filter_bw:.0f} Hz, pitch {reg.settings.cw_pitch:.0f}")
+reg.btn_vfo_swap.click()
+check("swap exchanges the registers, so the active dial takes the other's tuning",
+      reg._vfo_active == "A"
+      and abs(reg.settings.tuned_freq - 7_200_000) < 1.0
+      and reg.settings.mode == "lsb" and reg.settings.filter_bw == 2400.0
+      and abs(reg._vfo["B"]["freq"] - 14_250_000) < 1.0,
+      f"active A at {reg.settings.tuned_freq/1e6:.3f} MHz, "
+      f"B holds {reg._vfo['B']['freq']/1e6:.3f} MHz")
+reg.btn_vfo_b.click()
+reg.close()
+reg_store = prefs.PrefsStore(reg_path)
+reg2 = window(main_mod._make_settings(
+    main_mod.build_parser().parse_args([]), reg_store,
+    main_mod._typed_options([])), store=reg_store)
+check("both registers and the active one come back after a restart",
+      reg2._vfo_active == "B" and reg2.btn_vfo_b.isChecked()
+      and abs(reg2.settings.tuned_freq - 14_250_000) < 1.0
+      and reg2.settings.mode == "usb" and reg2.settings.filter_bw == 1800.0,
+      f"VFO {reg2._vfo_active} at {reg2.settings.tuned_freq/1e6:.3f} MHz "
+      f"{reg2.settings.mode} {reg2.settings.filter_bw:.0f} Hz")
+reg2.btn_vfo_a.click()
+check("... and switching to A recalls the other saved register",
+      abs(reg2.settings.tuned_freq - 7_200_000) < 1.0
+      and reg2.settings.mode == "lsb" and reg2.settings.filter_bw == 2400.0,
+      f"{reg2.settings.tuned_freq/1e6:.3f} MHz {reg2.settings.mode}")
+reg2.close()
+
+# --- the band stack ------------------------------------------------------
+# Each band remembers where it was last tuned; pressing its band button goes
+# back there instead of jumping to the middle again.
+band_path = tmp_path("bandstack.json")
+
+
+def pick_band(win, name):
+    i = next(k for k in range(win.cmb_band.count())
+             if getattr(win.cmb_band.itemData(k), "name", None) == name)
+    win.cmb_band.setCurrentIndex(i)
+
+
+band = window(Settings(), store=prefs.PrefsStore(band_path))
+pick_band(band, "40m")
+check("a band visited for the first time still jumps to its reference",
+      abs(band.settings.tuned_freq - 7_150_000) < 1.0
+      and band.settings.mode == "lsb",
+      f"{band.settings.tuned_freq/1e6:.6f} MHz {band.settings.mode}")
+band.spn_freq.setValue(7.200)
+band._select_mode("usb")
+band.cmb_bw.setCurrentIndex(band.cmb_bw.findData(1800.0))
+key40 = bands.band_key(bands.find_band(7_200_000.0))
+check("tuning inside a band records where the dial was left",
+      band._band_stack.get(key40, {}).get("freq") == 7_200_000.0
+      and band._band_stack[key40]["mode"] == "usb"
+      and band._band_stack[key40]["bw"] == 1800.0,
+      repr(band._band_stack.get(key40)))
+band.spn_freq.setValue(9.600)              # off to 31 m by hand
+band._select_mode("am")
+pick_band(band, "40m")
+check("the 40 m band button goes back where 40 m was left",
+      abs(band.settings.tuned_freq - 7_200_000) < 1.0
+      and band.settings.mode == "usb" and band.settings.filter_bw == 1800.0,
+      f"{band.settings.tuned_freq/1e6:.6f} MHz {band.settings.mode} "
+      f"{band.settings.filter_bw:.0f} Hz")
+check("the band readout and buttons follow the restored tuning",
+      band.lbl_band.text() == "40m"
+      and band.band_buttons[next(b for b in band.band_buttons
+                                 if b.name == "40m")].isChecked())
+band.spn_freq.setValue(14.250)             # into 20 m directly
+band._select_mode("usb")
+pick_band(band, "20m")
+check("a band entered by typing its frequency is remembered too",
+      abs(band.settings.tuned_freq - 14_250_000) < 1.0
+      and band.settings.mode == "usb")
+band._select_mode("lsb")                   # change mode without retuning
+band.spn_freq.setValue(21.300)             # leave for 15 m, not back via 40 m
+pick_band(band, "20m")
+check("a mode change on a band without retuning is remembered",
+      abs(band.settings.tuned_freq - 14_250_000) < 1.0
+      and band.settings.mode == "lsb",
+      f"{band.settings.tuned_freq/1e6:.6f} MHz {band.settings.mode}")
+band.close()
+band_store = prefs.PrefsStore(band_path)
+check("the band stack is written to the settings file",
+      key40 in band_store.data.get("ui", {}).get("band_stack", {}),
+      str(list(band_store.data.get("ui", {}).get("band_stack", {}))[:4]))
+band2 = window(main_mod._make_settings(
+    main_mod.build_parser().parse_args([]), band_store,
+    main_mod._typed_options([])), store=band_store)
+pick_band(band2, "40m")
+check("a restart comes back to where 40 m was left",
+      abs(band2.settings.tuned_freq - 7_200_000) < 1.0
+      and band2.settings.mode == "usb" and band2.settings.filter_bw == 1800.0,
+      f"{band2.settings.tuned_freq/1e6:.6f} MHz {band2.settings.mode}")
+pick_band(band2, "20m")
+check("... and so does 20 m",
+      abs(band2.settings.tuned_freq - 14_250_000) < 1.0
+      and band2.settings.mode == "lsb",
+      f"{band2.settings.tuned_freq/1e6:.6f} MHz {band2.settings.mode}")
+band2.close()
+
+# A damaged stack entry is ignored, not fatal: the rest of the stack and the
+# window still work, and the affected band falls back to its reference channel.
+bad_store = prefs.PrefsStore(tmp_path("badstack.json"))
+bad_store.put("ui", "band_stack", {"40m:7000000": {"freq": "loud"},
+                                    key40: {"freq": 7_200_000.0,
+                                            "mode": "nonsense",
+                                            "bw": 1800.0, "pitch": 700.0},
+                                    "not a band": {"freq": 7_200_000.0,
+                                                   "mode": "usb",
+                                                   "bw": 2400.0,
+                                                   "pitch": 700.0}})
+bad_store.save()
+check("a damaged band stack reads back as empty, not as an error",
+      prefs.read_band_stack(prefs.PrefsStore(tmp_path("badstack.json"))) == {})
 
 print()
 if failures:

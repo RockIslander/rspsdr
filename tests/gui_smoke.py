@@ -542,6 +542,41 @@ def main() -> int:
               abs(win.radio.demod.nr.strength - 0.75) < 1e-9,
               f"{win.radio.demod.nr.strength:.2f}")
 
+        # ---- the audio aid controls -----------------------------------
+        check("the blanker, notches and AGC speed start on their defaults",
+              not win.chk_nb.isChecked() and not win.chk_notch.isChecked()
+              and not win.chk_anotch.isChecked()
+              and win.cmb_agc_speed.currentData() == "medium")
+        win.chk_nb.setChecked(True)
+        check("the noise blanker reaches the demodulator",
+              win.radio.demod.nb.enabled is True
+              and win.radio.settings.nb is True)
+        win.sld_nb.setValue(80)
+        check("... and its level does too",
+              abs(win.radio.demod.nb.level - 80.0) < 1e-9,
+              f"{win.radio.demod.nb.level:.0f}")
+        win.chk_notch.setChecked(True)
+        win.spn_notch.setValue(1450.0)
+        check("the manual notch reaches the demodulator at its pitch",
+              win.radio.demod.notch.enabled is True
+              and abs(win.radio.demod.notch.freq - 1450.0) < 1e-6
+              and win.spn_notch.isEnabled())
+        win.chk_anotch.setChecked(True)
+        check("auto notch reaches the demodulator",
+              win.radio.demod.auto_notch.enabled is True)
+        win.cmb_agc_speed.setCurrentIndex(
+            win.cmb_agc_speed.findData("fast"))
+        check("an AGC speed change reaches the demodulator",
+              win.radio.demod.agc.speed == "fast"
+              and win.radio.settings.agc_speed == "fast")
+        for chk in (win.chk_nb, win.chk_notch, win.chk_anotch):
+            chk.setChecked(False)
+        check("switching the aids off reaches the demodulator too",
+              not win.radio.demod.nb.enabled
+              and not win.radio.demod.notch.enabled
+              and not win.radio.demod.auto_notch.enabled
+              and not win.sld_nb.isEnabled() and not win.spn_notch.isEnabled())
+
         # ---- memory channels -----------------------------------------
         check("memory list starts empty and disabled",
               win.cmb_mem.count() == 0 and not win.btn_mem_recall.isEnabled(),
@@ -679,13 +714,14 @@ def main() -> int:
         win.resize(was)
         settle()
         tucked = [win.cmb_theme, win.cmb_rf, win.cmb_wfdetail, win.spn_sref,
-                  win.btn_zoom_fit]
+                  win.btn_zoom_fit, win.chk_nb, win.spn_notch,
+                  win.cmb_agc_speed]
         check("the controls under the picture are in one pane that can fold",
-              len(pane.rows()) == 3
+              len(pane.rows()) == 4
               and all(pane.body.isAncestorOf(w) for w in tucked)
               and not pane.body.isAncestorOf(win.ft8_panel)
               and not pane.is_folded() and pane.body.isVisible(),
-              f"{len(pane.rows())} rows (look, rf, waterfall), "
+              f"{len(pane.rows())} rows (look, audio, rf, waterfall), "
               f"{sum(1 for w in tucked if pane.body.isAncestorOf(w))} controls "
               "inside, FT8 strip outside")
 

@@ -124,6 +124,7 @@ The radio starts automatically when the window opens.
 | `◀` `▶` buttons, or the dial box itself | step / type a frequency |
 | **Jump to band…** | 160 m … 70 cm, every shortwave metre band, and the VHF/UHF service bands |
 | **Presets…** | grouped into Ham, Time, Broadcast, Utility, Aviation, Marine and Weather: FT8 & WSPR calling, WWV/CHU time, broadcasts, airband, weather satellites, marine and NOAA weather |
+| **A** **B** **⇄** beside the dial | two tuning registers; each keeps its own frequency, mode, filter and CW pitch, and ⇄ exchanges them |
 | **Centre** box, in Settings | move the received window without changing where you listen |
 
 Clicking or tuning near the edge of the window re-centres the receiver
@@ -138,6 +139,24 @@ re-centre commanded just before it, a resize, the window following the dial —
 can shift the frequency out from under the hand. A click or drag reads its
 frequency from the scale the picture is drawn against, so it lands on the
 frequency the labels show.
+
+**A/B tuning registers** — the **A** and **B** buttons at the right of the
+reading under the dial are two tuning registers. The lit one is the dial: it
+follows everything you tune and change. Pressing the other recalls what it
+was holding — frequency, mode, filter width and CW pitch — and remembers what
+the one you left was set to, so switching between two stations is one click.
+**⇄** swaps the contents of the two registers, so the active dial takes the
+other's tuning. Both registers are remembered between runs.
+
+**Band stack memory** — every band keeps the last frequency, mode, filter
+width and CW pitch it was used with. Jump to a band you have visited before
+— from the band buttons, the **Jump to band…** list, a preset, a memory
+channel or by typing its frequency — and the button takes you back where you
+left it rather than to the reference channel; a band you have never used
+still opens on its reference channel as before. A mode or filter change while
+sitting on a band updates that band's entry, and the stack is remembered
+between runs. The status line says when a band button has gone back to a
+remembered frequency.
 
 **Band markers** — the band plan is drawn where you tune it: a dashed rule at
 each amateur, shortwave, VHF and UHF band edge on both the spectrum and the
@@ -284,7 +303,34 @@ the meter, the reading beside it and the tuned frequency are never squeezed out
 of the window.
 
 **Audio** — volume, mute, an audio AGC (worth leaving on for shortwave), and a
-squelch in dB.
+squelch in dB. Beside the AGC's switch is its **speed** — *Slow*, *Medium* or
+*Fast*. All three level the audio to the same target; the speed decides how
+quickly the gain follows a fading signal, so a slow setting lets a fade
+breathe while a fast one clamps the level hard. Medium is the behaviour the
+AGC has always had.
+
+**Noise blanker** — the **Noise blanker** switch in Settings hides short
+clicks and impulse noise (lightning, a fridge switching, a nearby pulse) in
+the demodulated audio before the noise reduction sees them. Each pulse is
+blanked with about a quarter of a millisecond either side and replaced by a
+straight line between the clean samples around it. The **slider** beside it
+sets how aggressively a pulse counts as noise: higher catches weaker clicks
+and risks chipping a weak signal, lower leaves the signal more intact. A
+steady tone never crosses the threshold, so clean audio passes through
+bit-for-bit untouched, and the switch off is an exact pass-through.
+
+**Notches** — two ways to take a steady tone out of the audio. **Notch**
+switches on a narrow manual notch (Q 30) and its box sets the audio pitch to
+put it at, 200 Hz to 8 kHz, for taking out a heterodyne whistle; the notch is
+stateful across blocks, so it does not click at a block edge, and retuning it
+moves the notch to the new pitch. **Auto notch** finds a steady carrier in the
+audio by itself: every block is examined with a 2048-point transform, and a
+peak is only believed when it stands 12 dB above the median bin and stays in
+the same place for four frames — so speech, keyed CW and broadband noise do
+not pull it around. The notched frequency is interpolated between bins, so a
+whistle between two bins is still caught; when the tone stops the notch lets
+go after eight frames. With nothing steady in the passband the audio is left
+exactly as it arrived.
 
 **Noise reduction** — the **NR** checkbox subtracts the hiss from the
 demodulated audio, which matters most on weak SSB and CW. The slider next to it
@@ -318,10 +364,11 @@ clock is ("slot 221315  4.2/15 s"), whether it is decoding, and the totals; if
 the decoder is behind, or the receiver is stopped, it says that instead of
 counting down to nothing.
 
-Entering the mode also switches **off** three settings that are good for
-listening and bad for decoding — noise reduction, the audio AGC and the squelch
-— because each of them subtracts from the signal `jt9` has to correlate against;
-it estimates its own noise floor, and what it wants is the passband as it
+Entering the mode also switches **off** six settings that are good for
+listening and bad for decoding — noise reduction, the audio AGC, the squelch,
+the noise blanker, the manual notch and the auto notch — because each of them
+subtracts from or reshapes the signal `jt9` has to correlate against; it
+estimates its own noise floor, and what it wants is the passband as it
 arrived. A **memory channel** saved while in FT8 mode comes back in it.
 
 FT8 needs WSJT-X's `jt9` (`sudo apt install wsjtx`). Without it the mode still
@@ -330,13 +377,15 @@ works as a receiver and says what is missing rather than failing every slot; the
 
 **Nothing has to be set up twice.** Every control is written down as you change
 it — the frequency, mode and filter, the CW pitch, the gains, the volume, the
-noise reduction and how hard it works, the squelch, the FFT size, the tuning
-step, the zoom, the waterfall's colours, levels and detail, the meter's S9
-calibration, its peak marker and which face it is drawn with, the colour scheme,
-whether the settings sidebar is folded away, the FT8 band and
-whether it decodes every slot — and read back the next time the window opens,
-along with the window's own size, place and maximised state and the divider
-between the two plots. A window that was maximised comes back maximised, and
+noise reduction and how hard it works, the AGC speed, the squelch, the noise
+blanker and its level, the manual notch and its frequency, the auto notch, the
+FFT size, the tuning step, the zoom, the waterfall's colours, levels and
+detail, the meter's S9 calibration, its peak marker and which face it is drawn
+with, the colour scheme, whether the settings sidebar is folded away, the FT8
+band and whether it decodes every slot, the two A/B tuning registers and the
+per-band stack — and read back the next time the window opens, along with the
+window's own size, place and maximised state and the divider between the two
+plots. A window that was maximised comes back maximised, and
 the size it un-maximises to is the one you chose, not the screen's. The file is `~/.config/rspsdr/settings.json` (honouring
 `$XDG_CONFIG_HOME`), written atomically, and a value in it that cannot be used
 costs that one setting rather than the window: a half-written or hand-edited
@@ -349,10 +398,11 @@ one belonging to the mode being left behind. The headless commands
 (`--selftest`, `--wav`, `--ft8`, `--save-memory`) deliberately ignore the file,
 so a script gets the same result every time whatever the window last saved.
 `rspsdr --reset-settings` clears what was remembered and opens on the defaults.
-Three settings are *borrowed* rather than changed: entering FT8 switches off the
-noise reduction, the audio AGC and the squelch, and leaving the mode puts each
-of them back — unless you have changed one in the meantime, which makes it
-yours — so closing the window in FT8 does not cost you your listening settings.
+Six settings are *borrowed* rather than changed: entering FT8 switches off the
+noise reduction, the audio AGC, the squelch, the noise blanker, the manual
+notch and the auto notch, and leaving the mode puts each of them back — unless
+you have changed one in the meantime, which makes it yours — so closing the
+window in FT8 does not cost you your listening settings.
 
 **Memory channels** — save the frequency and the settings that suit it (mode,
 filter width, CW pitch) and come back to it later. **Save current…** prompts for
@@ -495,15 +545,16 @@ RSP1 ──► IQ @ 2 MSps ──┬─► spectrum (Welch FFT) ──► spectr
                        │
                        └─► mix to baseband ──► decimate chain ──► 48 kHz
                                                       │
-                            mode filter ──► demod ──► NR ──► AGC ──► audio
+               mode filter ──► demod ──► blanker ──► notches ──► NR ──► AGC ──► audio
                                                       │
                                        (FT8)  decimate to 12 kHz ──► 15 s slot
                                                       ──► WAV ──► jt9 ──► list
 ```
 
-The FT8 tap is taken from the demodulated audio, before NR, AGC, volume and
-mute: the decoder wants the passband as it arrived, and with the mode armed the
-three settings that would otherwise have processed it are switched off. jt9 runs
+The FT8 tap is taken from the demodulated audio, before the denoiser, AGC,
+volume and mute: the decoder wants the passband as it arrived, and with the
+mode armed the six settings that would otherwise have processed it — the
+blanker, the notches, NR, the AGC and the squelch — are switched off. jt9 runs
 in a fourth thread of its own, so a decode in progress never delays the audio.
 
 Three threads: a **reader** owns the SoapySDR handle and performs every device
@@ -529,6 +580,16 @@ A few decisions worth knowing about:
 - **The AGC's time constants come from each block's real duration**, so it
   behaves the same at any block size. (Per-sample constants applied once per
   block give a time constant hundreds of times too long — a classic trap.)
+- **Cleanup runs blanker, notches, denoiser, then AGC.** The noise blanker
+  judges a sample against the local median deviation (times 1.4826), so a
+  steady tone never trips it and a clean signal is an exact pass-through. The
+  manual notch is one stateful biquad; the auto notch decides from a 2048-point
+  transform of the unfiltered input — so the notch cannot hide the tone it is
+  tracking — and only locks after four frames in the same bin, releasing after
+  eight without one. Both are exact pass-throughs when off, and reset their
+  state while off. The audio AGC's speed only changes its attack, decay and
+  gain time constants; the target is the same for all three, and the
+  coefficients still come from the real duration of each block.
 - **Noise reduction estimates its floor across the band, not per bin.** A
   per-bin running minimum is the obvious approach and it fails two ways: it
   cannot find the floor of a keyed signal (the bin never sits still long enough)
@@ -637,9 +698,10 @@ spectrum, every demodulator mode recovering the tone it should, frames surviving
 a change of sample rate, and the level meter agreeing with the spectrum. The
 level the meter reads has its own section: 6.02 dB for every halving of the
 carrier, one S unit per halving either side of S9, the same level with the noise
-reduction on, the audio AGC on, the volume at 2 % and the squelch shut (silent
-audio, and it still reads the signal), and a carrier 18 kHz away moving the
-baseband level by 15.7 dB while the meter reads its own passband unchanged.
+reduction on, the audio AGC on at any speed, the noise blanker on, the manual
+and auto notches on, the volume at 2 % and the squelch shut (silent audio, and it
+still reads the signal), and a carrier 18 kHz away moving the baseband level by
+15.7 dB while the meter reads its own passband unchanged.
 `tests/gui_smoke.py` is where the window's shape is checked: that the meter is
 one widget and not two, that it is the width of the row it is in (a bar is read
 by its length, so it grows with the window and gives the width back when it
@@ -695,19 +757,27 @@ processing equals single-shot processing, alias rejection, that each demodulator
 recovers the right tone, and USB/LSB sideband rejection. For noise reduction it
 checks exact reconstruction, that a clean keyed carrier and an unkeyed carrier
 both pass with unity gain, that SNR improves monotonically with the level
-setting, and that the cost fits the realtime budget. `tests/test_memory.py`
+setting, and that the cost fits the realtime budget. For the audio cleanup it
+checks that each stage is a bit-exact pass-through when off, that the manual
+notch removes a tone on its frequency while leaving one well clear alone and
+stays continuous across blocks, that the auto notch locks onto a steady tone
+after the hold frames and lets go after the release frames while ignoring
+broadband noise and a short burst, that the noise blanker removes clicks while
+leaving a clean tone exactly untouched and that its level trades rejection
+against gentleness, and that a faster AGC speed lifts a quiet signal faster. `tests/test_memory.py`
 covers sorting, replacement by name, persistence, atomic writes and damaged
-files. `tests/test_prefs.py` is about the *second* run: it changes twenty-five
+files. `tests/test_prefs.py` is about the *second* run: it changes over thirty
 controls of a real (offscreen, unopened) window as a listener would, closes it,
 opens it again and requires every one of them back, including the window's size
 and place, the borrowed FT8 settings, the meter's calibration, peak marker and
-face, the colour scheme and whether the controls under the picture are folded
-away (down to the widgets: the level it was calibrated at comes back as S9, the
+face, the colour scheme, the A/B tuning registers and the per-band stack, and
+whether the controls under the picture are folded away (down to the widgets: the level it was calibrated at comes back as S9, the
 scheme is on the plots rather than only in its combo box, and a folded window
 opens folded and small again); it also covers the ground a restart
 cannot show — every value in the table accepted and refused (an out-of-range
 number, a NaN, a boolean where an integer belongs, a mode the receiver would
-raise on, a transform that is not a power of two), a file that is not JSON, a
+raise on, a transform that is not a power of two), a damaged band-stack entry being dropped rather than
+fatal, a file that is not JSON, a
 list or an empty file reading as "nothing remembered", one unusable value costing
 that value and not the file, no half-written temporary file being left behind,
 keys a future version wrote being kept, the command line overriding the file only

@@ -108,8 +108,14 @@ class Settings:
     rf_gain: int = 0               # RFGR, 0..3
     tuner_bw: int = 0              # 0 = derive from sample rate
     audio_agc: bool = True
+    agc_speed: str = "medium"      # slow / medium / fast
     nr: bool = False               # spectral-subtraction noise reduction
     nr_level: float = 50.0         # 0..100, how hard to work
+    nb: bool = False               # impulse noise blanker
+    nb_level: float = 50.0         # 0..100, threshold aggressiveness
+    notch: bool = False            # manual audio notch
+    notch_hz: float = 1000.0       # where the manual notch sits, in audio Hz
+    auto_notch: bool = False       # lock a notch onto a steady tone
     volume: float = 0.6
     squelch_db: float = -200.0
     n_fft: int = 4096
@@ -442,7 +448,10 @@ class Radio:
         # would otherwise raise while the stream was starting.
         self.demod = Demodulator(ft8.receiver_mode(s.mode), s.filter_bw, s.cw_pitch,
                                  agc=s.audio_agc, squelch_db=s.squelch_db,
-                                 nr=s.nr, nr_level=s.nr_level / 100.0)
+                                 nr=s.nr, nr_level=s.nr_level / 100.0,
+                                 agc_speed=s.agc_speed, notch=s.notch,
+                                 notch_hz=s.notch_hz, auto_notch=s.auto_notch,
+                                 nb=s.nb, nb_level=s.nb_level)
         self.spectrum = Spectrum(s.n_fft, s.effective_spec_avg())
         self._pending = np.zeros(0, dtype=np.complex64)
         self._spec_buf = np.empty(0, dtype=np.complex64)
@@ -465,12 +474,18 @@ class Radio:
         if self.demod is not None:
             self.demod.configure(ft8.receiver_mode(s.mode), s.filter_bw, s.cw_pitch)
             self.demod.agc.enabled = s.audio_agc
+            self.demod.agc.set_speed(s.agc_speed)
             self.demod.squelch_db = s.squelch_db
             # Plain attribute writes: the DSP thread reads these once per
             # audio block, and both are single scalars, so a torn read is not
             # possible under CPython.
             self.demod.nr.enabled = bool(s.nr)
             self.demod.nr.strength = min(max(s.nr_level / 100.0, 0.0), 1.0)
+            self.demod.nb.enabled = bool(s.nb)
+            self.demod.nb.level = float(s.nb_level)
+            self.demod.notch.enabled = bool(s.notch)
+            self.demod.notch.set_freq(s.notch_hz)
+            self.demod.auto_notch.enabled = bool(s.auto_notch)
         if self.audio is not None:
             self.audio.volume = s.volume
         if self._running:

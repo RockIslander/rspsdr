@@ -107,6 +107,10 @@ BANDWIDTHS = [("500 Hz", 500.0), ("1.8 kHz", 1800.0), ("2.4 kHz", 2400.0),
               ("8 kHz", 8000.0), ("10 kHz", 10000.0), ("12.5 kHz", 12500.0),
               ("15 kHz", 15000.0)]
 
+# Audio AGC speeds, in the order the list shows them.  The keys match
+# dsp.AudioAGC.SPEEDS.
+AGC_SPEEDS = [("Slow", "slow"), ("Medium", "medium"), ("Fast", "fast")]
+
 RATES = [("62.5 kSps", 62500), ("96 kSps", 96000), ("125 kSps", 125000),
          ("192 kSps", 192000), ("250 kSps", 250000), ("384 kSps", 384000),
          ("500 kSps", 500000), ("768 kSps", 768000), ("1 MSps", 1000000),
@@ -2221,7 +2225,7 @@ class SettingsPane(QFrame):
         self.lbl_hint.setText(
             "Settings are hidden.  Press Ctrl+H or the Settings button to bring "
             "them back." if self._folded else
-            "Theme, receiver, waterfall and meter settings.")
+            "Theme, audio, receiver, waterfall and meter settings.")
 
 
 class StepSpinBox(QDoubleSpinBox):
@@ -2274,6 +2278,17 @@ class MainWindow(QMainWindow):
 
         self.settings = settings or Settings()
         self.memory = MemoryStore(memory_path)
+        # Two tuning registers and the per-band stack.  Both start from what
+        # the receiver is tuned to, and both are filled in from the settings
+        # file, if there is one, in _apply_saved_ui.
+        self._vfo_active = "A"
+        self._vfo = {label: {"freq": float(self.settings.tuned_freq),
+                             "mode": self.settings.mode,
+                             "bw": float(self.settings.filter_bw),
+                             "pitch": float(self.settings.cw_pitch)}
+                     for label in ("A", "B")}
+        self._band_stack: dict[str, dict] = {}
+        self._band_hold = False    # True while a compound recall is moving
         self.bridge = Bridge()
         # FT8 listens to the demodulated audio rather than to the sound card,
         # so what it decodes is what the receiver is tuned to even with the
@@ -2419,6 +2434,7 @@ class MainWindow(QMainWindow):
         body_lay.setSpacing(4)
         body_lay.addWidget(self.main_col, 1)
         self.settings_pane.add_row(self._build_look_row())
+        self.settings_pane.add_row(self._build_audio_row())
         self.settings_pane.add_row(self._build_rf_row())
         self.settings_pane.add_row(self._build_waterfall_row())
         self._tint(self.settings_pane.lbl_hint, "muted")
@@ -2670,11 +2686,45 @@ class MainWindow(QMainWindow):
         self.spn_freq.setValue(self.settings.tuned_freq / 1e6)
         lay.addWidget(self.spn_freq)
 
+        # The line under the dial: what the receiver is set to, and the A/B
+        # tuning registers at its right.  Two buttons and a swap fit beside
+        # the short "USB BW 2.9 kHz FS 2 MSPS" reading without costing a row
+        # of picture; the registers are tuning controls, so they sit with the
+        # dial rather than among the step pills.
+        foot = QWidget()
+        fh = QHBoxLayout(foot)
+        fh.setContentsMargins(0, 0, 0, 0)
+        fh.setSpacing(3)
         self.lbl_dialinfo = QLabel("")
         self.lbl_dialinfo.setObjectName("dialInfo")
         self.lbl_dialinfo.setFont(mono_font(9))
-        self.lbl_dialinfo.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        lay.addWidget(self.lbl_dialinfo)
+        self.lbl_dialinfo.setAlignment(Qt.AlignmentFlag.AlignHCenter
+                                       | Qt.AlignmentFlag.AlignVCenter)
+        fh.addWidget(self.lbl_dialinfo, 1)
+        self.btn_vfo_a = QPushButton("A")
+        self.btn_vfo_a.setObjectName("pill")
+        self.btn_vfo_a.setCheckable(True)
+        self.btn_vfo_a.setFixedSize(22, 20)
+        self.btn_vfo_a.setToolTip(
+            "Tuning register A -- each register keeps its frequency, mode, "
+            "filter and CW pitch")
+        self.btn_vfo_a.clicked.connect(lambda: self._vfo_recall("A"))
+        fh.addWidget(self.btn_vfo_a)
+        self.btn_vfo_b = QPushButton("B")
+        self.btn_vfo_b.setObjectName("pill")
+        self.btn_vfo_b.setCheckable(True)
+        self.btn_vfo_b.setFixedSize(22, 20)
+        self.btn_vfo_b.setToolTip("Tuning register B")
+        self.btn_vfo_b.clicked.connect(lambda: self._vfo_recall("B"))
+        fh.addWidget(self.btn_vfo_b)
+        self.btn_vfo_swap = QPushButton("⇄")
+        self.btn_vfo_swap.setObjectName("pill")
+        self.btn_vfo_swap.setFixedSize(24, 20)
+        self.btn_vfo_swap.setToolTip("Swap the A and B registers")
+        self.btn_vfo_swap.clicked.connect(self._vfo_swap)
+        fh.addWidget(self.btn_vfo_swap)
+        self._sync_vfo_buttons()
+        lay.addWidget(foot)
         return w
 
     def _build_nav_col(self) -> QWidget:
@@ -2913,11 +2963,8 @@ class MainWindow(QMainWindow):
             "not on the dial, so this is the pitch the signal is heard at")
         lay.addWidget(self._pair("CW pitch", self.spn_pitch))
 
-        self.chk_aagc = QCheckBox("Audio AGC")
-        self.chk_aagc.setChecked(self.settings.audio_agc)
-        self.chk_aagc.setToolTip(
-            "Level the demodulated audio so that fading signals stay audible")
-        lay.addWidget(self.chk_aagc)
+        # The audio AGC's switch and the audio cleanup aids are in the audio
+        # row below (see _build_audio_row).
 
         # The spectrum's peak-hold trace is the one thing in this window that
         # is a picture rather than a reading, and forgetting it is a click:
@@ -2935,6 +2982,84 @@ class MainWindow(QMainWindow):
             "Mark the amateur and shortwave band edges on both the spectrum "
             "and the waterfall, and name each band along the top")
         lay.addWidget(self.chk_bands)
+
+        return w
+
+    def _build_audio_row(self) -> QWidget:
+        """Audio AGC speed, the noise blanker and the two notch filters.
+
+        These shape the demodulated audio rather than the radio, so they live
+        in the settings pane with the other controlled-once things instead of
+        in the mode row.  Each cleanup stage has a switch of its own so that
+        turning one off is always one click, and the AGC's speed sits beside
+        its switch -- an AGC that is off has no speed.
+        """
+        w, lay = self._row()
+
+        self.chk_aagc = QCheckBox("Audio AGC")
+        self.chk_aagc.setChecked(self.settings.audio_agc)
+        self.chk_aagc.setToolTip(
+            "Level the demodulated audio so that fading signals stay audible")
+
+        self.cmb_agc_speed = QComboBox()
+        for name, key in AGC_SPEEDS:
+            self.cmb_agc_speed.addItem(name, key)
+        idx = self.cmb_agc_speed.findData(str(self.settings.agc_speed).lower())
+        self.cmb_agc_speed.setCurrentIndex(
+            idx if idx >= 0 else max(0, self.cmb_agc_speed.findData("medium")))
+        self.cmb_agc_speed.setEnabled(self.settings.audio_agc)
+        self.cmb_agc_speed.setToolTip(
+            "How quickly the audio AGC follows fading: slow lets a fading "
+            "signal breathe, fast clamps the level hard")
+        lay.addWidget(self._pair(self.chk_aagc, self.cmb_agc_speed))
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        lay.addWidget(sep)
+
+        self.chk_nb = QCheckBox("Noise blanker")
+        self.chk_nb.setChecked(self.settings.nb)
+        self.chk_nb.setToolTip(
+            "Blank short clicks and impulse noise -- lightning, a fridge "
+            "switching -- before the noise reduction sees them")
+        self.sld_nb = QSlider(Qt.Orientation.Horizontal)
+        self.sld_nb.setRange(0, 100)
+        self.sld_nb.setValue(int(self.settings.nb_level))
+        self.sld_nb.setFixedWidth(70)
+        self.sld_nb.setEnabled(self.settings.nb)
+        self.sld_nb.setToolTip(
+            "How aggressively a pulse counts as noise: higher catches weaker "
+            "clicks, lower leaves the signal more intact")
+        self.lbl_nb = QLabel(f"{int(self.settings.nb_level)}%")
+        self.lbl_nb.setFont(mono_font(9))
+        self._tint(self.lbl_nb, "muted")
+        self.lbl_nb.setMinimumWidth(30)
+        lay.addWidget(self._pair(self.chk_nb, self.sld_nb, self.lbl_nb))
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        lay.addWidget(sep)
+
+        self.chk_notch = QCheckBox("Notch")
+        self.chk_notch.setChecked(self.settings.notch)
+        self.chk_notch.setToolTip(
+            "Take one steady tone -- a heterodyne whistle -- out of the audio")
+        self.spn_notch = QDoubleSpinBox()
+        self.spn_notch.setRange(200.0, 8000.0)
+        self.spn_notch.setSingleStep(10.0)
+        self.spn_notch.setDecimals(0)
+        self.spn_notch.setSuffix(" Hz")
+        self.spn_notch.setValue(float(self.settings.notch_hz))
+        self.spn_notch.setEnabled(self.settings.notch)
+        self.spn_notch.setToolTip("The audio pitch of the tone to remove")
+        lay.addWidget(self._pair(self.chk_notch, self.spn_notch))
+
+        self.chk_anotch = QCheckBox("Auto notch")
+        self.chk_anotch.setChecked(self.settings.auto_notch)
+        self.chk_anotch.setToolTip(
+            "Find a steady carrier in the audio and put the notch on it "
+            "automatically; it lets go when the tone stops")
+        lay.addWidget(self.chk_anotch)
 
         return w
 
@@ -3371,9 +3496,17 @@ class MainWindow(QMainWindow):
 
         self.sld_vol.valueChanged.connect(self._volume_changed)
         self.chk_mute.toggled.connect(self._mute_changed)
-        self.chk_aagc.toggled.connect(lambda v: self._apply(audio_agc=bool(v)))
+        self.chk_aagc.toggled.connect(self._aagc_toggled)
+        self.cmb_agc_speed.currentIndexChanged.connect(self._agc_speed_changed)
         self.chk_nr.toggled.connect(self._nr_toggled)
         self.sld_nr.valueChanged.connect(self._nr_level_changed)
+        self.chk_nb.toggled.connect(self._nb_toggled)
+        self.sld_nb.valueChanged.connect(self._nb_level_changed)
+        self.chk_notch.toggled.connect(self._notch_toggled)
+        self.spn_notch.valueChanged.connect(
+            lambda v: self._apply(notch_hz=float(v)))
+        self.chk_anotch.toggled.connect(
+            lambda v: self._apply(auto_notch=bool(v)))
         self.spn_sq.valueChanged.connect(
             lambda v: self._apply(squelch_db=float(v)))
 
@@ -3770,6 +3903,26 @@ class MainWindow(QMainWindow):
                 self.cmb_ft8band.setCurrentIndex(idx)
                 self.cmb_ft8band.blockSignals(False)
         self.chk_ft8every.setChecked(p.value("ui", "ft8_every", "flag", (), True))
+        for label in ("A", "B"):
+            low = label.lower()
+            st = self._vfo[label]
+            st["freq"] = p.value("ui", f"vfo_{low}_freq", "number",
+                                 (10_000.0, 2_000_000_000.0), st["freq"])
+            st["mode"] = p.value("ui", f"vfo_{low}_mode", "mode", (),
+                                 st["mode"])
+            st["bw"] = p.value("ui", f"vfo_{low}_bw", "number",
+                               (100.0, 20_000.0), st["bw"])
+            st["pitch"] = p.value("ui", f"vfo_{low}_pitch", "number",
+                                  (200.0, 1500.0), st["pitch"])
+        self._vfo_active = p.value("ui", "vfo_active", "choice",
+                                   ("a", "b"), "a").upper()
+        if self._vfo_active not in self._vfo:
+            self._vfo_active = "A"
+        # The active register is the dial, so whatever the command line did
+        # to the tuning is what it holds -- not a frequency saved before it.
+        self._vfo[self._vfo_active] = self._vfo_state_now()
+        self._sync_vfo_buttons()
+        self._band_stack = prefs.read_band_stack(p)
         # The levels have just been set by hand; with auto on, the picture now
         # tracks the noise floor and takes the spinners over (see
         # _sync_wf_levels), which is the state the user left it in.
@@ -3852,6 +4005,8 @@ class MainWindow(QMainWindow):
         p = self.prefs
         if p is None:
             return
+        self._vfo_capture()
+        self._band_capture()
         prefs.remember_settings(p, self._settings_as_meant())
         p.put("ui", "step", int(self._step))
         p.put("ui", "zoom", int(self._zoom))
@@ -3870,6 +4025,16 @@ class MainWindow(QMainWindow):
         p.put("ui", "theme", str(self.theme_name))
         p.put("ui", "settings_folded", bool(self.settings_pane.is_folded()))
         p.put("ui", "ft8_every", bool(self.chk_ft8every.isChecked()))
+        p.put("ui", "vfo_active", self._vfo_active.lower())
+        for label in ("A", "B"):
+            st = self._vfo[label]
+            low = label.lower()
+            p.put("ui", f"vfo_{low}_freq", float(st["freq"]))
+            p.put("ui", f"vfo_{low}_mode", str(st["mode"]))
+            p.put("ui", f"vfo_{low}_bw", float(st["bw"]))
+            p.put("ui", f"vfo_{low}_pitch", float(st["pitch"]))
+        p.put("ui", "band_stack",
+              {k: dict(v) for k, v in self._band_stack.items()})
         sizes = self.split.sizes()
         if len(sizes) == 2:
             p.put("ui", "split_spectrum", int(sizes[0]))
@@ -4027,7 +4192,10 @@ class MainWindow(QMainWindow):
             self._on_error(str(exc))
             self.opener.start()
         # Every receiver setting the user can change comes through here, so this
-        # is the one place that has to remember them as they change.
+        # is the one place that has to remember them as they change.  The band
+        # stack follows the dial's band state too, unless a compound recall is
+        # part-way through moving the receiver (see _band_hold).
+        self._band_capture()
         self._remember_soon()
 
     def _rate_changed(self):
@@ -4047,6 +4215,7 @@ class MainWindow(QMainWindow):
         self.radio.set_tuned(f)
         self.settings = self.settings.copy_with(tuned_freq=f)
         self._update_band_readout(f)
+        self._band_capture()
         self._maybe_recentre(f)
 
     def _center_changed(self, mhz: float):
@@ -4147,17 +4316,115 @@ class MainWindow(QMainWindow):
             f = self.settings.tuned_freq + direction * self._step
         self.spn_freq.setValue(max(f, 10000.0) / 1e6)
 
+    # -- the A/B tuning registers and the band stack -----------------
+    def _vfo_state_now(self) -> dict:
+        """What the dial and its mode controls are set to right now."""
+        return {"freq": float(self.settings.tuned_freq),
+                "mode": self._current_mode(),
+                "bw": float(self.cmb_bw.currentData() or self.settings.filter_bw),
+                "pitch": float(self.spn_pitch.value())}
+
+    def _vfo_capture(self) -> None:
+        """Write the current tuning into the active register."""
+        if hasattr(self, "cmb_bw"):
+            self._vfo[self._vfo_active] = self._vfo_state_now()
+
+    def _sync_vfo_buttons(self) -> None:
+        if hasattr(self, "btn_vfo_a"):
+            self.btn_vfo_a.setChecked(self._vfo_active == "A")
+            self.btn_vfo_b.setChecked(self._vfo_active == "B")
+
+    def _vfo_apply(self, state: dict) -> None:
+        """Put a register's tuning on the dial, mode controls included."""
+        hold, self._band_hold = self._band_hold, True
+        try:
+            self.spn_pitch.setValue(float(state["pitch"]))
+            self._select_mode(str(state["mode"]))
+            self._select_bw(float(state["bw"]))
+            self.spn_freq.setValue(float(state["freq"]) / 1e6)
+            self.spn_center.setValue(float(state["freq"]) / 1e6)
+        finally:
+            self._band_hold = hold
+        self._band_capture()
+
+    def _vfo_recall(self, label: str) -> None:
+        """Switch to register A or B, keeping the one being left."""
+        label = str(label).upper()
+        if label not in self._vfo:
+            return
+        if label == self._vfo_active:
+            self._sync_vfo_buttons()
+            return
+        self._vfo_capture()
+        self._vfo_active = label
+        self._vfo_apply(self._vfo[label])
+        self._sync_vfo_buttons()
+        self._remember_soon()
+        st = self._vfo[label]
+        self._on_status_line(f"VFO {label}  {st['freq']/1e6:.6f} MHz "
+                             f"{str(st['mode']).upper()}")
+
+    def _vfo_swap(self) -> None:
+        """Exchange the two registers; the active one now holds what the
+        other did, so the dial moves to the other frequency."""
+        self._vfo_capture()
+        self._vfo["A"], self._vfo["B"] = self._vfo["B"], self._vfo["A"]
+        self._vfo_apply(self._vfo[self._vfo_active])
+        self._sync_vfo_buttons()
+        self._remember_soon()
+        st = self._vfo[self._vfo_active]
+        self._on_status_line(f"A/B swapped -- VFO {self._vfo_active} now "
+                             f"{st['freq']/1e6:.6f} MHz "
+                             f"{str(st['mode']).upper()}")
+
+    def _band_capture(self) -> None:
+        """Remember what the dial is set to on the band it sits in.
+
+        Skipped during a compound recall: mode and filter are moved before the
+        frequency, and capturing at that moment would write the new mode into
+        the band being left.  The caller captures once the move is complete.
+        """
+        if self._building or self._band_hold or not hasattr(self, "cmb_bw"):
+            return
+        freq = float(self.settings.tuned_freq)
+        bd = bands.find_band(freq)
+        if bd is None:
+            return
+        self._band_stack[bands.band_key(bd)] = self._vfo_state_now()
+
     def _band_selected(self, idx: int):
         bd = self.cmb_band.itemData(idx)
         if bd is None:
             return
-        # Land on the band's reference channel where the plan names one --
-        # 146.520 on 2 m, 446.000 on 70 cm, channel 16 on marine, guard on the
-        # airband, WX-1 on weather -- and on its middle where it does not.
-        self.spn_freq.setValue(bd.jump / 1e6)
-        self.spn_center.setValue(bd.jump / 1e6)
-        self._select_mode(bd.mode)
+        # A band that has been visited before comes back where it was left;
+        # a fresh one lands on the band's reference channel where the plan
+        # names one -- 146.520 on 2 m, 446.000 on 70 cm, channel 16 on marine,
+        # guard on the airband, WX-1 on weather -- and on its middle where it
+        # does not.  The live capture in _freq_changed and _apply has already
+        # kept the band being left up to date, so nothing is captured here:
+        # pressing the button of the band you are already on, which has no
+        # history yet, must still take its reference channel.
+        saved = self._band_stack.get(bands.band_key(bd))
+        hold, self._band_hold = self._band_hold, True
+        try:
+            if saved is not None:
+                self.spn_pitch.setValue(float(saved["pitch"]))
+                self._select_mode(str(saved["mode"]))
+                self._select_bw(float(saved["bw"]))
+                freq = float(saved["freq"])
+            else:
+                freq = float(bd.jump)
+                self._select_mode(bd.mode)
+            self.spn_freq.setValue(freq / 1e6)
+            self.spn_center.setValue(freq / 1e6)
+        finally:
+            self._band_hold = hold
+        self._band_capture()
         self.cmb_band.setCurrentIndex(0)
+        if saved is not None:
+            self._on_status_line(f"{bd.name} -- back to "
+                                 f"{freq/1e6:.6f} MHz "
+                                 f"{str(saved['mode']).upper()}")
 
     def _band_markers(self, on: bool):
         """Show or hide the band plan on both halves of the picture."""
@@ -4169,9 +4436,14 @@ class MainWindow(QMainWindow):
         p = self.cmb_preset.itemData(idx)
         if p is None:
             return
-        self.spn_freq.setValue(p.freq / 1e6)
-        self.spn_center.setValue(p.freq / 1e6)
-        self._select_mode(p.mode)
+        hold, self._band_hold = self._band_hold, True
+        try:
+            self.spn_freq.setValue(p.freq / 1e6)
+            self.spn_center.setValue(p.freq / 1e6)
+            self._select_mode(p.mode)
+        finally:
+            self._band_hold = hold
+        self._band_capture()
         self.cmb_preset.setCurrentIndex(0)
 
     def _select_mode(self, key: str):
@@ -4410,6 +4682,25 @@ class MainWindow(QMainWindow):
         self.lbl_nr.setText(f"{v}%")
         self._apply(nr_level=float(v))
 
+    def _aagc_toggled(self, on: bool):
+        self.cmb_agc_speed.setEnabled(bool(on))
+        self._apply(audio_agc=bool(on))
+
+    def _agc_speed_changed(self, *_):
+        self._apply(agc_speed=str(self.cmb_agc_speed.currentData() or "medium"))
+
+    def _nb_toggled(self, on: bool):
+        self.sld_nb.setEnabled(bool(on))
+        self._apply(nb=bool(on))
+
+    def _nb_level_changed(self, v: int):
+        self.lbl_nb.setText(f"{v}%")
+        self._apply(nb_level=float(v))
+
+    def _notch_toggled(self, on: bool):
+        self.spn_notch.setEnabled(bool(on))
+        self._apply(notch=bool(on))
+
     # ----------------------------------------------------------------- FT8
     # The decoder is armed by selecting the mode and disarmed by leaving it;
     # everything below reads what it reports.  Two things about its shape are
@@ -4452,6 +4743,9 @@ class MainWindow(QMainWindow):
             "nr": (self.chk_nr.isChecked(), False),
             "audio_agc": (self.chk_aagc.isChecked(), False),
             "squelch_db": (self.spn_sq.value(), FT8_SQUELCH_DB),
+            "nb": (self.chk_nb.isChecked(), False),
+            "notch": (self.chk_notch.isChecked(), False),
+            "auto_notch": (self.chk_anotch.isChecked(), False),
         }
         if self.chk_nr.isChecked():
             self.chk_nr.setChecked(False)       # → _nr_toggled → _apply(nr=False)
@@ -4459,6 +4753,12 @@ class MainWindow(QMainWindow):
             self.chk_aagc.setChecked(False)
         if self.spn_sq.value() > FT8_SQUELCH_DB:
             self.spn_sq.setValue(FT8_SQUELCH_DB)
+        if self.chk_nb.isChecked():
+            self.chk_nb.setChecked(False)
+        if self.chk_notch.isChecked():
+            self.chk_notch.setChecked(False)
+        if self.chk_anotch.isChecked():
+            self.chk_anotch.setChecked(False)
         self._select_bw(ft8.FILTER_BW)          # → _bw_changed → _apply(filter_bw)
 
     def _ft8_restore(self):
@@ -4472,7 +4772,8 @@ class MainWindow(QMainWindow):
         """
         borrowed, self._ft8_borrowed = self._ft8_borrowed, {}
         widgets = {"nr": self.chk_nr, "audio_agc": self.chk_aagc,
-                   "squelch_db": self.spn_sq}
+                   "squelch_db": self.spn_sq, "nb": self.chk_nb,
+                   "notch": self.chk_notch, "auto_notch": self.chk_anotch}
         for name, (before, forced) in borrowed.items():
             widget = widgets[name]
             now = (widget.value() if name == "squelch_db"
@@ -4710,11 +5011,16 @@ class MainWindow(QMainWindow):
             return
         # Order matters: _select_mode picks the default filter width for the
         # mode, so the channel's own width has to be applied afterwards.
-        self.spn_pitch.setValue(ch.cw_pitch)
-        self._select_mode(ch.mode)
-        self._select_bw(ch.filter_bw)
-        self.spn_freq.setValue(ch.freq / 1e6)
-        self.spn_center.setValue(ch.freq / 1e6)
+        hold, self._band_hold = self._band_hold, True
+        try:
+            self.spn_pitch.setValue(ch.cw_pitch)
+            self._select_mode(ch.mode)
+            self._select_bw(ch.filter_bw)
+            self.spn_freq.setValue(ch.freq / 1e6)
+            self.spn_center.setValue(ch.freq / 1e6)
+        finally:
+            self._band_hold = hold
+        self._band_capture()
         self._on_status_line(f"recalled “{ch.name}”  "
                              f"{ch.freq/1e6:.6f} MHz {ch.mode.upper()}")
 

@@ -283,6 +283,10 @@ check("below S9 the same 6 dB is one whole S unit on the face",
 plain = loud[1]
 for name, kw in (("the noise reduction", dict(nr=True, nr_level=80.0)),
                  ("the audio AGC", dict(audio_agc=True)),
+                 ("the AGC speed", dict(audio_agc=True, agc_speed="fast")),
+                 ("the noise blanker", dict(nb=True, nb_level=80.0)),
+                 ("the manual notch", dict(notch=True, notch_hz=1000.0)),
+                 ("the auto notch", dict(auto_notch=True)),
                  ("the volume", dict(volume=0.02)),
                  ("the squelch", dict(squelch_db=-10.0))):
     got, _sig, audio = meter_run(0.2, **kw)
